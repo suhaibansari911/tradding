@@ -41,6 +41,7 @@ type State = {
   usage: {calls: number; input_tokens: number; output_tokens: number; estimated_usd: number};
   deals: Deal[]; events: EventRow[];
   commands: {id: string; state: string; broker_code: number | null}[];
+  entry_decisions?: {candle: string; checked_at: number; outcome: string; reason: string}[];
 };
 type Backtest = {count: number; net: number; ending_equity: number; max_drawdown: number;
   profit_factor: number | null; method: string; trades: {opened: number; side: string; net: number}[]};
@@ -496,6 +497,7 @@ export default function Page() {
   const preview = state?.connected && state.analysis_preview && state.analysis_preview.candle_t === forming?.t &&
     Date.now() - (state.analysis_preview.evaluated_at || 0) * 1000 < 15_000 ? state.analysis_preview : null;
   const analysis = preview || state?.analysis;
+  const skippedEntries = state?.entry_decisions?.filter(row => row.outcome !== "Queued") ?? [];
   const p = state?.performance;
   const floating = account?.positions.reduce((sum, row) => sum + row.net_floating, 0);
   const feedStatus = state?.feed?.status ?? (state?.connected ? "live" : "offline");
@@ -628,10 +630,18 @@ export default function Page() {
             <p className="muted">{analysis ? `${preview ? "Live candle preview" : "Last closed candle"} · Score ${analysis.score}/100` : "Waiting for candle history"}</p>
             {analysis?.evaluated_at && <p className="muted">Last checked {calendarClock.format(analysis.evaluated_at * 1000)} PKT</p>}
             {preview && state?.analysis && <p className="muted">Trade basis · Last closed {state.analysis.side} · {state.analysis.score}/100</p>}
-            {analysis?.reasons.map(reason => <p className="muted" key={reason}>{reason}</p>)}</Card></div>
+            {analysis?.reasons.map(reason => <p className="muted" key={reason}>{reason}</p>)}
+            <p><strong>Last entry decision</strong><br/>{state?.decision || "Waiting for a closed candle."}</p>
+          </Card></div>
         </div>}
-        {view === "Overview" && <Card title="Recent activity"><Rows header={["Time","Event","Detail"]}
-          rows={(state?.events || []).slice(0,5).map(row => [at(row.t),readable(row.code),row.detail])}/></Card>}
+        {view === "Overview" && <Card title="Why trades were skipped">
+          {skippedEntries.length ? <Rows header={["Checked (PKT)","Candle","Decision","Reason"]}
+            rows={skippedEntries.slice(0, 8).map(row => {
+              const [frame, stamp] = row.candle.split(":");
+              return [calendarClock.format(row.checked_at * 1000), `${frame} · ${calendarClock.format(Number(stamp) * 1000)}`,
+                row.outcome, row.reason];
+            })}/> : <p className="muted">{state?.decision || "Waiting for the bot to check a closed candle."}</p>}
+        </Card>}
         {view === "Market" && <>
           <Card title="Pattern scan">
             {Object.entries(analysis?.patterns || {}).map(([kind, names]) =>

@@ -371,7 +371,7 @@ def dashboard(request: Request):
         "engine": store.read("mode"), "execution_enabled": request.app.state.allow_orders,
         "account": account, "candles": candle_rows, "forming_candle": forming, "settings": settings.model_dump(),
         "analysis": store.read("analysis"), "analysis_preview": store.read("analysis_preview"),
-        "decision": store.read("decision"),
+        "decision": store.read("decision"), "entry_decisions": store.read("entry_decisions", []),
         "advisory": store.read("last_advisory"), "usage": store.usage(month_start(now)),
         "deals": deals, "commands": store.commands(), "events": store.audit(),
         "calendar": get_calendar(snapshot.get("calendar") if snapshot else None, now),

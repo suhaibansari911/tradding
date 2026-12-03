@@ -69,6 +69,18 @@ class Store:
         with self.transaction() as db:
             self.put(db, key, value)
 
+    def _entry_decision(self, db, candle, now, outcome, reason):
+        history = self.value(db, "entry_decisions", [])
+        rows = [row for row in history if row["candle"] != candle]
+        self.put(db, "entry_decisions", [
+            {"candle": candle, "checked_at": now, "outcome": outcome, "reason": reason}, *rows[:19],
+        ])
+        self.put(db, "decision", reason)
+
+    def entry_decision(self, candle, now, outcome, reason):
+        with self.transaction() as db:
+            self._entry_decision(db, candle, now, outcome, reason)
+
     def settings(self):
         return Settings.model_validate(self.read("settings") or {})
 
@@ -182,7 +194,7 @@ class Store:
             self.put(db, "equity_peak", max(snapshot.equity, self.value(db, "equity_peak", 0)))
             if snapshot.ack:
                 ack = snapshot.ack
-                acknowledged = db.execute("select payload from commands where id=? and state='sent'",
+                acknowledged = db.execute("select payload,dedupe from commands where id=? and state='sent'",
                                           (ack.id,)).fetchone()
                 changed = db.execute("update commands set state=?, updated=?, broker_code=? "
                                      "where id=? and state='sent'",
@@ -190,6 +202,9 @@ class Store:
                 if changed.rowcount:
                     self.log(db, now, "broker_ack", f"{ack.status} {ack.code}")
                     sent_data = json.loads(acknowledged["payload"])
+                    if "signal_time" in sent_data and ack.status == "REJECTED":
+                        entry = acknowledged["dedupe"].partition(":")[2]
+                        self._entry_decision(db, entry, now, "Rejected", f"MT5 rejected the entry (code {ack.code})")
                     if (ack.status == "FILLED" and sent_data.get("demo_test") is True and
                             sent_data.get("resume_after_fill") is True and self.value(db, "mode") == "stopped" and
                             sent_data.get("operator_revision") == self.value(db, "operator_revision", 0)):
@@ -249,7 +264,7 @@ class Store:
                     guard = overlap_guard(context, settings, signal, now) if context else "Overlap history is unavailable"
                 if guard:
                     db.execute("update commands set state='cancelled', updated=? where id=?", (now, row["id"]))
-                    self.put(db, "decision", guard)
+                    self._entry_decision(db, row["dedupe"].partition(":")[2], now, "Skipped", guard)
                     self.log(db, now, "entry_recheck_blocked", guard)
                     return None, True
             db.execute("update commands set state='sent', payload=?, updated=? where id=?",

@@ -74,24 +74,27 @@ def update(store, allow_orders, now):
     elif preview:
         store.write("analysis_preview", None)
     closed = store.read("analysis") or {}
-    if closed.get("candle_t") != bars[-1].t or closed.get("timeframe") != config.timeframe or (
-        closed.get("strategy_revision") != STRATEGY_REVISION or
+    closed_changed = closed.get("candle_t") != bars[-1].t or closed.get("timeframe") != config.timeframe or (
+        closed.get("strategy_revision") != STRATEGY_REVISION or "blockers" not in closed or
         (closed.get("indicators") or {}).get("tick_volume") != bars[-1].v
-    ):
+    )
+    if closed_changed:
         study = analyze(snapshot.candles, config.timeframe)
         closed = {**asdict(study), "candle_t": bars[-1].t, "evaluated_at": now,
                   "timeframe": config.timeframe, "strategy_revision": STRATEGY_REVISION}
         store.write("analysis", closed)
     if store.read("evaluated") == bar_id:
+        if closed_changed and mode == "running" and closed["side"] == "WAIT":
+            store.entry_decision(bar_id, now, "Skipped", "; ".join(closed["blockers"] or closed["reasons"]))
         return
     if not allow_orders or mode != "running":
         store.write("decision", "Demo automation is stopped")
         return
     study = Analysis(closed["side"], closed["score"], closed["reasons"], closed["indicators"],
-                     closed["patterns"], closed["confirmations"])
+                     closed["patterns"], closed["confirmations"], closed.get("blockers", []))
     store.write("evaluated", bar_id)
     if study.side == "WAIT":
-        store.write("decision", "Technical criteria did not qualify")
+        store.entry_decision(bar_id, now, "Skipped", "; ".join(study.blockers or study.reasons))
         return
     companion = store.test_companion(snapshot)
     guard = market_guard(snapshot, config, get_calendar(raw.get("calendar"), now), store.read("equity_peak", 0), now,
@@ -99,24 +102,27 @@ def update(store, allow_orders, now):
     if guard is None:
         guard = overlap_guard(context, config, bars[-1].t, now)
     if guard:
-        store.write("decision", guard)
+        store.entry_decision(bar_id, now, "Skipped", guard)
         return
     plan = size_order(snapshot, config, study.side, study.indicators["atr"], now,
                       reserved_risk=companion[1] if companion else 0.0)
     if plan is None:
-        store.write("decision", "No broker lot fits the intended risk and margin limits")
+        store.entry_decision(bar_id, now, "Skipped", "No broker lot fits the intended risk and margin limits")
         return
     if config.ai_required:
         _, error = advisory(store, snapshot, config, study, plan, now)
         if error:
-            store.write("decision", error)
+            store.entry_decision(bar_id, now, "Skipped", error)
             return
     data = {**asdict(plan), "profit_target": config.profit_target, "loss_cap": config.loss_cap,
             "signal_time": bars[-1].t}
     if companion:
         data["ticket"] = companion[0]
     queued = store.queue(study.side, f"{snapshot.symbol}:{bar_id}", data, int(time()))
-    store.write("decision", "Order queued" if queued else "Duplicate or unresolved order blocked")
+    if queued:
+        store.entry_decision(bar_id, now, "Queued", f"{study.side} passed entry checks and is waiting for MT5")
+    else:
+        store.entry_decision(bar_id, now, "Skipped", "Duplicate or unresolved order blocked")
 
 
 async def run(store, allow_orders):

@@ -18,6 +18,7 @@ class Analysis:
     indicators: dict
     patterns: dict[str, list[str]] = field(default_factory=dict)
     confirmations: dict[str, bool] = field(default_factory=dict)
+    blockers: list[str] = field(default_factory=list)
 
 
 def technical(bars):
@@ -136,14 +137,19 @@ def analyze(candles, timeframe):
             score += points
     checks = indicator_checks(bars, values, bull, breakout)
     supporting, opposing = ("bullish", "bearish") if bull else ("bearish", "bullish")
-    if not patterns[supporting] or patterns[opposing]:
-        reasons.append("Waiting for a matching directional pattern without a conflicting pattern")
+    blockers = []
+    if score < 75:
+        blockers.append(f"Closed-candle score {score}/100 is below the 75-point threshold")
+    if not (breakout or pullback):
+        blockers.append("No confirmed breakout or EMA pullback")
+    if not patterns[supporting]:
+        blockers.append(f"No confirmed {supporting} candle or chart pattern")
+    if patterns[opposing]:
+        blockers.append("An opposing pattern conflicts with the setup")
     if values["tick_volume_ratio"] is None:
-        reasons.append("Waiting for 21 closed candles with MT5 tick volume")
+        blockers.append("Waiting for 21 closed candles with MT5 tick volume")
     elif not checks["MT5 tick volume"]:
-        reasons.append("Tick volume is below the confirmation threshold")
+        blockers.append("Tick volume is below the confirmation threshold")
     if sum(checks.values()) < 6:
-        reasons.append("Fewer than six indicator checks confirm the setup")
-    passed = (score >= 75 and (breakout or pullback) and bool(patterns[supporting]) and not patterns[opposing] and
-              checks["MT5 tick volume"] and sum(checks.values()) >= 6)
-    return Analysis(direction if passed else "WAIT", score, reasons, values, patterns, checks)
+        blockers.append(f"{sum(checks.values())}/8 indicator checks confirm the setup; at least 6 are required")
+    return Analysis(direction if not blockers else "WAIT", score, reasons, values, patterns, checks, blockers)
