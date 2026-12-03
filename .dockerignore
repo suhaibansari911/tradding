@@ -1,0 +1,9 @@
+.venv
+.env*
+frontend
+data
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.ex5
+.git

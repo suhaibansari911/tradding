@@ -1,0 +1,466 @@
+"use client";
+
+import { createClient } from "@supabase/supabase-js";
+import { Activity, ArrowDownToLine, ChartCandlestick, CircleStop, LogOut, Moon, Play, ShieldCheck, Sun } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import MarketChart, { type Candle, type ChartDeal, type ChartPosition } from "../components/chart";
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const auth = supabaseUrl && supabaseKey ? createClient(supabaseUrl, supabaseKey) : null;
+const pages = ["Overview", "Market", "AI signals", "Positions", "Trade history", "Strategy", "Risk", "Backtest",
+  "Performance", "Calendar", "Broker", "API settings", "API usage", "System logs", "Notifications", "Settings"] as const;
+type View = typeof pages[number];
+
+type Settings = Record<string, string | number | boolean>;
+type Position = ChartPosition & {lots: number; net_floating: number; estimated_sl: number | null; estimated_tp: number | null};
+type Deal = ChartDeal;
+type EventRow = {id: number; t: number; code: string; detail: string};
+type State = {
+  connected: boolean; engine: string; execution_enabled: boolean; trade_ready: boolean; settings: Settings;
+  feed: {status: "live" | "quote_paused" | "reconnecting" | "offline"; last_sync: number | null; recovery: boolean};
+  account: {symbol: string; balance: number; equity: number; free_margin: number; bid: number; ask: number;
+    tick_time: number; positions: Position[]; pending: number} | null;
+  candles: Candle[]; forming_candle: Candle | null; decision: string | null;
+  analysis: {side: string; score: number; reasons: string[]; indicators: Record<string, number | boolean>} | null;
+  advisory: {decision: string; confidence: number; trend: string; reasoning: string; expires_at: string; risk_assessment: string} | null;
+  performance: {today: number; realized: number; realized_profit: number; realized_loss: number; count: number; wins: number; losses: number; average_win: number | null;
+    average_loss: number | null; profit_factor: number | null; drawdown_pct: number | null};
+  calendar: {valid_until: number; events: {t: number; title: string; source: string}[]} | null;
+  usage: {calls: number; input_tokens: number; output_tokens: number; estimated_usd: number};
+  deals: Deal[]; events: EventRow[];
+  commands: {id: string; state: string; broker_code: number | null}[];
+};
+type Backtest = {count: number; net: number; ending_equity: number; max_drawdown: number;
+  profit_factor: number | null; method: string; trades: {opened: number; side: string; net: number}[]};
+const fmt = (value?: number | null, precision = 2) => value == null ? "—" :
+  value.toLocaleString("en-US", {maximumFractionDigits: precision, minimumFractionDigits: precision});
+const usd = (value?: number | null) => value == null ? "—" : "$" + fmt(value);
+const price = (value: number) => value > 0 ? fmt(value, 3) : "—";
+const pnl = (value?: number | null) => value == null ? "—" : value < 0 ? "−" + usd(-value) : usd(value);
+const at = (value?: number | null) => value ? new Date(value * 1000).toLocaleString() : "—";
+const readable = (value: string) => value.replaceAll("_", " ");
+
+class EngineError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+async function engine<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", "Bearer " + token);
+  const response = await fetch("/engine/" + path, {...init, cache: "no-store", credentials: "same-origin", headers});
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new EngineError(response.status, typeof data.detail === "string" ? data.detail : "The request could not be completed.");
+  }
+  return response.json();
+}
+
+function Card({title, children}: {title: string; children: React.ReactNode}) {
+  return <section className="card"><h2>{title}</h2>{children}</section>;
+}
+
+function Metric({label, value, tone}: {label: string; value: React.ReactNode; tone?: "gain" | "loss"}) {
+  return <article className="metric"><span>{label}</span><strong className={tone}>{value}</strong></article>;
+}
+
+function Rows({header, rows}: {header: string[]; rows: React.ReactNode[][]}) {
+  if (!rows.length) return <p className="muted empty-data">No records available.</p>;
+  return <div className="scroll-table"><table><thead><tr>{header.map(key => <th key={key}>{key}</th>)}</tr></thead>
+    <tbody>{rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody></table></div>;
+}
+
+function exportCSV(deals: Deal[]) {
+  const rows = deals.map(deal => [deal.ticket, new Date(deal.t * 1000).toISOString(), deal.side, deal.net].join(","));
+  const url = URL.createObjectURL(new Blob([["ticket,utc,side,net_usd", ...rows].join("\n")], {type: "text/csv"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "gold-ai-demo-trades.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const riskFields = new Set(["daily_loss", "weekly_loss", "risk_percent", "max_consecutive_losses",
+  "max_daily_trades", "loss_cooldown_minutes", "max_drawdown_pct", "max_spread", "max_atr", "min_free_margin",
+  "require_news", "blackout_before_min", "blackout_after_min"]);
+const configFields = new Set(["timeframe", "profit_target", "loss_cap", "fixed_lot", "initial_capital", "session_start_utc",
+  "session_end_utc", "estimated_round_trip_commission_per_lot", "estimated_swap_cost_per_lot", "slippage_ticks"]);
+const exitPresets = [[3, 1], [4, 1.5], [5, 2], [6, 2.5], [7, 3],
+  [8, 3], [8, 4], [9, 4], [10, 4], [10, 5]] as const;
+const settingLabels: Record<string, string> = {fixed_lot: "Fixed lot (0 for dynamic)",
+  profit_target: "Profit target (USD)", loss_cap: "Maximum loss (USD)"};
+
+function exitPresetValue(settings: Settings) {
+  return exitPresets.find(([profit, loss]) => profit === settings.profit_target && loss === settings.loss_cap)?.join("/") ?? "";
+}
+
+function ExitPresetSelect({value, onChange, disabled = false, helpId}: {
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  helpId: string;
+}) {
+  return <label>Take-profit / stop-loss preset
+    <select aria-describedby={helpId} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}>
+      <option value="" disabled>Custom amounts</option>
+      {exitPresets.map(([profit, loss]) => <option key={`${profit}/${loss}`} value={`${profit}/${loss}`}>
+        {usd(profit)} profit / {usd(loss)} max loss
+      </option>)}
+    </select>
+  </label>;
+}
+
+export default function Page() {
+  const [token, setToken] = useState("");
+  const [localSession, setLocalSession] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(!auth);
+  const [sessionProblem, setSessionProblem] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [view, setView] = useState<View>("Overview");
+  const [state, setState] = useState<State | null>(null);
+  const [light, setLight] = useState(false);
+  const [message, setMessage] = useState("");
+  const [settings, setSettings] = useState<Settings | null>(null);
+  const [overviewPreset, setOverviewPreset] = useState<string | null>(null);
+  const [testFile, setTestFile] = useState<File | null>(null);
+  const [test, setTest] = useState<Backtest | null>(null);
+  const [working, setWorking] = useState(false);
+  const [closeRequest, setCloseRequest] = useState<{ticket: string; id: string} | null>(null);
+
+  const refresh = useCallback(async (key: string, withSettings = false) => {
+    try {
+      const data = await engine<State>("dashboard", key);
+      setState(data);
+      if (withSettings) setSettings(data.settings);
+    } catch (error) {
+      if (!auth && error instanceof EngineError && error.status === 401) {
+        setLocalSession(false);
+        setState(null);
+      }
+      setMessage(error instanceof Error ? error.message : "Backend unavailable.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!token && !localSession) return;
+    void refresh(token, true);
+    const interval = setInterval(() => {if (!document.hidden) void refresh(token);}, 2000);
+    return () => clearInterval(interval);
+  }, [token, localSession, refresh]);
+
+  useEffect(() => {
+    if (!auth) {
+      const controller = new AbortController();
+      async function restore() {
+        try {
+          for (let attempt = 0; attempt < 8 && !controller.signal.aborted; attempt++) {
+            try {
+              await engine("session", "", {signal: controller.signal});
+              if (!controller.signal.aborted) setLocalSession(true);
+              return;
+            } catch (error) {
+              if (controller.signal.aborted || (error instanceof EngineError && error.status === 401)) return;
+              if (attempt < 7) await new Promise(resolve => setTimeout(resolve, 900));
+            }
+          }
+          if (!controller.signal.aborted) setSessionProblem(true);
+        } finally {
+          if (!controller.signal.aborted) setCheckingSession(false);
+        }
+      }
+      void restore();
+      return () => controller.abort();
+    }
+    const {data} = auth.auth.onAuthStateChange((_event, session) => setToken(session?.access_token ?? ""));
+    return () => data.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!closeRequest || !state?.connected) return;
+    const row = state.commands.find(command => command.id === closeRequest.id);
+    if (!row) return;
+    if (!state.account?.positions.some(position => position.ticket === closeRequest.ticket)) {
+      setMessage(`MT5 confirms position #${closeRequest.ticket} is closed.`);
+      setCloseRequest(null);
+    } else if (row.state === "rejected" || row.state === "cancelled" || row.state === "expired") {
+      const detail = row.broker_code === 10004 ? "Exness requoted the close price. Position is still open." :
+        `Close ${row.state}${row.broker_code ? " (MT5 " + row.broker_code + ")" : ""}. Position is still open.`;
+      setMessage(detail);
+      setCloseRequest(null);
+    } else if (row.state === "unknown") {
+      setMessage("MT5 did not confirm the close. Check the broker position before trying again.");
+    }
+  }, [closeRequest, state]);
+
+  useEffect(() => {
+    if (!closeRequest) return;
+    const interval = setInterval(() => {if (!document.hidden) void refresh(token);}, 500);
+    const end = setTimeout(() => clearInterval(interval), 8000);
+    return () => {clearInterval(interval); clearTimeout(end);};
+  }, [closeRequest, refresh, token]);
+
+  async function signIn(e: React.FormEvent) {
+    e.preventDefault();
+    setWorking(true);
+    setMessage("");
+    try {
+      if (auth) {
+        const {error} = await auth.auth.signInWithPassword({email, password});
+        if (error) throw error;
+      } else {
+        await engine("session", password, {method: "POST"});
+        setLocalSession(true);
+      }
+      setPassword("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Sign-in failed");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  function changePage(page: View) {
+    setView(page);
+    setMessage("");
+    if (state && ["Risk","Strategy","API settings"].includes(page)) setSettings(state.settings);
+  }
+
+  async function signOut() {
+    try {
+      if (auth) {
+        const {error} = await auth.auth.signOut();
+        if (error) throw error;
+      } else {
+        await engine("session/logout", "", {method: "POST"});
+      }
+      setToken("");
+      setLocalSession(false);
+      setState(null);
+      setSettings(null);
+      setMessage("");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Sign-out failed.");
+    }
+  }
+
+  async function action(path: string, description: string, data?: Settings) {
+    if (working) return false;
+    setWorking(true);
+    setMessage("");
+    try {
+      await engine(path, token, {method: data ? "PUT" : "POST", body: data ? JSON.stringify(data) : undefined});
+      setMessage(description);
+      await refresh(token, Boolean(data));
+      return true;
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Action failed");
+      return false;
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function backtest() {
+    if (!testFile || working) return;
+    setWorking(true);
+    setMessage("");
+    try {
+      if (testFile.size > 2_000_000) throw new Error("Select a JSON file under 2 MB.");
+      setTest(await engine<Backtest>("backtest", token, {method: "POST", body: await testFile.text()}));
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Backtest failed");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  const theme = light ? "frame light" : "frame";
+  if (checkingSession) return <main className={theme}><div className="signin" role="status">Checking dashboard session…</div></main>;
+  if (sessionProblem) return <main className={theme}><div className="signin">
+    <h1>Dashboard reconnecting</h1><p className="muted">The local service could not check your saved session.</p>
+    <button onClick={() => location.reload()}>Retry connection</button></div></main>;
+  if (!token && !localSession) return <main className={theme}><div className="signin"><div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
+    <h1>Operator sign-in</h1><p className="muted">Exness MT5 demo workspace</p>
+    <form onSubmit={signIn}>
+      {auth && <label>Email<input type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>}
+      <label>{auth ? "Password" : "Local operator token"}<input type="password" autoComplete={auth ? "current-password" : "off"} value={password}
+        onChange={e => setPassword(e.target.value)} required /></label>
+      <button className="primary" type="submit" disabled={working}>Sign in</button>
+    </form>{message && <p role="alert" className="notice">{message}</p>}</div></main>;
+
+  const account = state?.account;
+  const p = state?.performance;
+  const floating = account?.positions.reduce((sum, row) => sum + row.net_floating, 0);
+  const feedStatus = state?.feed?.status ?? (state?.connected ? "live" : "offline");
+  const status = {live: "MT5 connected", quote_paused: "MT5 connected · quotes paused",
+    reconnecting: "MT5 reconnecting", offline: "MT5 offline"}[feedStatus];
+  const canClose = !working && !closeRequest && Boolean(state?.execution_enabled && state.trade_ready);
+  async function closePosition(position: Position) {
+    if (!canClose || !position.managed) return;
+    setWorking(true);
+    setMessage("Sending close request to MT5…");
+    try {
+      const result = await engine<{command: string}>(`positions/${position.ticket}/close`, token, {method:"POST"});
+      setCloseRequest({ticket: position.ticket, id: result.command});
+      setMessage("Close requested. Waiting for MT5 confirmation.");
+      await refresh(token);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not send close request.");
+    } finally {
+      setWorking(false);
+    }
+  }
+  const activePreset = state ? exitPresetValue(state.settings) : "";
+  const selectedPreset = overviewPreset ?? activePreset;
+  const selectedAmounts = exitPresets.find(item => item.join("/") === selectedPreset);
+  const canApplyPreset = Boolean(state && selectedAmounts && selectedPreset !== activePreset &&
+    state.engine !== "running" && !working);
+  async function applyOverviewPreset(e: React.FormEvent) {
+    e.preventDefault();
+    if (!canApplyPreset || !state || !selectedAmounts) return;
+    const [profit, loss] = selectedAmounts;
+    if (await action("settings", "Preset applied to new bot trades.", {...state.settings, profit_target: profit, loss_cap: loss})) {
+      setOverviewPreset(null);
+    }
+  }
+  const settingsForm = (predicate: (key: string) => boolean) => settings &&
+    <form className="settings-form" onSubmit={e => {e.preventDefault(); void action("settings", "Settings saved.", settings);}}>
+      {predicate("profit_target") && <>
+        <ExitPresetSelect value={exitPresetValue(settings)} helpId="exit-preset-help" onChange={value => {
+          const preset = exitPresets.find(item => item.join("/") === value);
+          if (preset) setSettings({...settings, profit_target: preset[0], loss_cap: preset[1]});
+        }}/>
+        <p className="muted" id="exit-preset-help">Save to use these USD amounts for new bot trades. The bot skips setups that exceed the loss cap or fail the 2:1 reward-to-risk check.
+          {state && <><br/>Active settings: {usd(Number(state.settings.profit_target))} profit / {usd(Number(state.settings.loss_cap))} max loss.</>}
+        </p>
+      </>}
+      {Object.entries(settings).filter(([key]) => predicate(key)).map(([key, value]) =>
+        <label key={key}>{settingLabels[key] ?? readable(key)}{typeof value === "boolean" ?
+          <input type="checkbox" checked={value} onChange={e => setSettings({...settings, [key]: e.target.checked})} /> :
+          key === "timeframe" ? <select value={value} onChange={e => setSettings({...settings, [key]: e.target.value})}>
+            {["M5","M15","H1","H4"].map(tf => <option key={tf}>{tf}</option>)}</select> :
+          <input type="number" value={value} step="any" required
+            onChange={e => setSettings({...settings, [key]: Number(e.target.value)})}/>}</label>)}
+      <button className="primary" type="submit" disabled={working || state?.engine === "running"}>Save settings</button>
+      {state?.engine === "running" && <p className="muted">Stop the demo bot to edit settings.</p>}
+    </form>;
+
+  return <div className={theme}>
+    <header className="top"><div className="brand"><ChartCandlestick size={21} /> Gold AI Trader</div>
+      <div className="top-tools"><span className="connection"><i className={state?.connected ? "online" : ""}/>{status}</span>
+      <button className="icon" aria-label={light ? "Dark theme" : "Light theme"} onClick={() => setLight(!light)}>{light ? <Moon size={18}/> : <Sun size={18}/>}</button>
+      <button className="icon" aria-label="Sign out" onClick={() => void signOut()}><LogOut size={18}/></button></div></header>
+    <div className="shell">
+      <aside><nav aria-label="Workspace">{pages.map(page => <button key={page} aria-current={page === view ? "page" : undefined}
+        onClick={() => changePage(page)}>{page}</button>)}</nav></aside>
+      <main>
+        <div className="page-heading"><div><div className="eyeline">EXNESS / DEMO</div><h1>{view}</h1></div>
+          <div className="controls"><button className="primary" disabled={working || !state?.execution_enabled || !state.trade_ready || state.engine !== "stopped"}
+            onClick={() => {if (window.confirm("Start automated execution on the connected Exness demo account?")) void action("control/start", "Demo bot started.");}}><Play size={14}/>Start bot</button>
+            <button disabled={working || !state} onClick={() => void action("control/stop", state?.engine === "emergency" ? "Emergency reset. The bot is stopped." : "Demo entries stopped.")}>{state?.engine === "emergency" ? "Reset emergency stop" : "Stop bot"}</button>
+            <button className="danger" disabled={working || !state} onClick={() => void action("control/emergency-stop", "Emergency stop engaged.")}><CircleStop size={15}/>Emergency stop</button></div></div>
+        {message && <div className="notice" role="status">{message}</div>}
+        {state?.feed?.last_sync && feedStatus !== "live" && <div className="notice" role="status">
+          {status}. Chart and balances show the last broker snapshot from {at(state.feed.last_sync)}.
+        </div>}
+        {(view === "Overview" || view === "Market" || view === "Performance") && <div className="metrics pnl-summary">
+          <Metric label="Realized profit" value={pnl(p?.realized_profit)} tone="gain"/>
+          <Metric label="Realized loss" value={pnl(p?.realized_loss)} tone="loss"/>
+          <Metric label="Floating P&L" value={pnl(floating)} tone={floating == null ? undefined : floating < 0 ? "loss" : "gain"}/>
+          <Metric label="Net realized P&L" value={pnl(p?.realized)} tone={!p ? undefined : p.realized < 0 ? "loss" : "gain"}/>
+        </div>}
+        {(view === "Overview" || view === "Performance") && <div className="metrics">
+          <Metric label="Balance" value={usd(account?.balance)}/><Metric label="Equity" value={usd(account?.equity)}/>
+          <Metric label="Free margin" value={usd(account?.free_margin)}/><Metric label="Realized today" value={usd(p?.today)}/>
+          <Metric label="Drawdown" value={p?.drawdown_pct == null ? "—" : fmt(p.drawdown_pct) + "%"}/>
+        </div>}
+        {(view === "Overview" || view === "Market") && <div className="market">
+          <Card title={`${account?.symbol || "XAU/USD"} · ${state?.settings.timeframe || "M15"}`}>
+            <p className="muted">{feedStatus === "live" ? state?.forming_candle ? "Live MT5 candle" : "Closed MT5 candles" : "Last MT5 candles received"}</p>
+            <MarketChart candles={state?.candles || []} forming={state?.forming_candle || null}
+              positions={account?.positions || []} deals={state?.deals || []} light={light}
+              timeframe={String(state?.settings.timeframe || "M15")}/>
+            {account?.positions.filter(position => position.managed).map(position =>
+              <div className="trade-overlay-details" key={position.ticket}>
+                <span><strong>{position.side} {fmt(position.lots)} lot</strong> · Entry {price(position.open)}</span>
+                <span className="loss">Stop {price(position.sl)} · Est. {pnl(position.estimated_sl)}</span>
+                <span className="gain">Target {price(position.tp)} · Est. {pnl(position.estimated_tp)}</span>
+                <button className="danger" type="button" disabled={!canClose} onClick={() => closePosition(position)}>Close trade</button>
+              </div>)}
+          </Card>
+          <div className="stack"><Card title="Live quote"><strong className="price">{usd(account?.bid)}</strong>
+            <p className="muted">Bid · Ask {usd(account?.ask)}</p><p className="muted">{at(account?.tick_time)}</p></Card>
+          <Card title="Engine status"><p className="state">{state?.engine || "Waiting for backend"}</p>
+            <p className="muted">{state?.engine === "emergency" ?
+              "New entries are blocked. Reset emergency stop to return to Stopped." :
+              state && !state.execution_enabled ? "The server is in read-only mode." :
+              state && !state.trade_ready ? "Waiting for the MT5 demo execution bridge." :
+              state?.engine === "stopped" ? "MT5 demo is ready. Select Start bot to enable entries." :
+              state?.decision || "Waiting for the next closed candle."}</p>
+            {state && <p className="muted">{Number(state.settings.fixed_lot) > 0 ?
+              `${state.settings.fixed_lot} fixed lot` : "Dynamic lots"} · Net target {usd(Number(state.settings.profit_target))} · Stop cap {usd(Number(state.settings.loss_cap))}</p>}</Card>
+          {view === "Overview" && <Card title="Trade preset">
+            <form className="trade-preset-form" onSubmit={applyOverviewPreset}>
+              <ExitPresetSelect value={selectedPreset} onChange={setOverviewPreset}
+                disabled={!state || working} helpId="overview-preset-help"/>
+              <p className="muted" id="overview-preset-help">{state?.engine === "running" ?
+                "Stop the bot to apply a preset." : "Applies to new bot trades."}</p>
+              <button className="primary" type="submit" disabled={!canApplyPreset}>Apply preset</button>
+            </form>
+          </Card>}
+          <Card title="Technical analysis"><strong>{state?.analysis?.side || "WAIT"}</strong>
+            <p className="muted">{state?.analysis ? `Score ${state.analysis.score}/100` : "Waiting for candle history"}</p>
+            {state?.analysis?.reasons.map(reason => <p className="muted" key={reason}>{reason}</p>)}</Card></div>
+        </div>}
+        {view === "Overview" && <Card title="Recent activity"><Rows header={["Time","Event","Detail"]}
+          rows={(state?.events || []).slice(0,5).map(row => [at(row.t),readable(row.code),row.detail])}/></Card>}
+        {view === "Market" && <Card title="Technical indicators"><Rows header={["Indicator","Value"]}
+          rows={Object.entries(state?.analysis?.indicators || {}).map(([name,val]) => [readable(name), typeof val === "number" ? fmt(val) : String(val)])}/></Card>}
+        {view === "AI signals" && <Card title="Latest OpenAI advisory">{state?.advisory ?
+          <><h3>{state.advisory.decision} · {fmt(100 * state.advisory.confidence, 0)}% model confidence</h3>
+          <p>{state.advisory.reasoning}</p><p className="muted">{state.advisory.risk_assessment}</p><p className="muted">Expires {state.advisory.expires_at}</p></>
+          : <p className="muted">No AI decision has been recorded.</p>}</Card>}
+        {view === "Positions" && <Card title="Open demo positions"><Rows header={["Ticket","Side","Lots","Stop","Target","Floating P&L","Action"]}
+          rows={(account?.positions || []).map(row => [row.ticket,row.side,fmt(row.lots),price(row.sl),price(row.tp),pnl(row.net_floating),
+            row.managed ? <button key={row.ticket} className="danger" disabled={!canClose}
+              onClick={() => closePosition(row)}>Close trade</button> : "External"])}/></Card>}
+        {view === "Trade history" && <Card title="Broker-confirmed closed deals"><button onClick={() => exportCSV(state?.deals || [])} disabled={!state?.deals.length}>
+          <ArrowDownToLine size={15}/>Export CSV</button><Rows header={["Time","Side","Ticket","Net P&L"]}
+            rows={(state?.deals || []).map(deal => [at(deal.t),deal.side,deal.ticket,usd(deal.net)])}/></Card>}
+        {view === "Strategy" && <Card title="Strategy settings">{settingsForm(key => configFields.has(key))}</Card>}
+        {view === "Risk" && <Card title="Risk settings"><p className="muted">$5 on a $100 account is 5% per trade. Set risk percent to 0.5–1 to use a more conservative limit.</p>{settingsForm(key => riskFields.has(key))}</Card>}
+        {view === "API settings" && <Card title="AI settings"><p className="muted">Model, key, token rates and budget are configured on the backend.</p>{settingsForm(key => key.startsWith("ai_"))}</Card>}
+        {view === "Backtest" && <Card title="Historical evaluation"><p className="muted">Upload JSON with the historical candles, date range and paper execution costs.</p>
+          <input type="file" aria-label="Historical backtest JSON" accept=".json,application/json" onChange={e => setTestFile(e.target.files?.[0] || null)}/>
+          <button className="primary" disabled={!testFile || working} onClick={() => void backtest()}>Run backtest</button>
+          {test && <><p>{test.method}</p><div className="metrics">
+            <Metric label="Trades" value={test.count}/><Metric label="Net result" value={usd(test.net)}/>
+            <Metric label="Ending equity" value={usd(test.ending_equity)}/><Metric label="Max drawdown" value={fmt(test.max_drawdown) + "%"}/>
+          </div><Rows header={["Opened","Side","Net"]} rows={test.trades.map(row => [at(row.opened),row.side,usd(row.net)])}/></>}</Card>}
+        {view === "Performance" && <Card title="Managed deal performance"><div className="metrics">
+          <Metric label="Net realized" value={usd(p?.realized)}/><Metric label="Closed deals" value={p?.count ?? "—"}/>
+          <Metric label="Win rate" value={p?.count ? fmt(p.wins / p.count * 100) + "%" : "—"}/>
+          <Metric label="Profit factor" value={fmt(p?.profit_factor)}/><Metric label="Average win" value={usd(p?.average_win)}/>
+          <Metric label="Average loss" value={usd(p?.average_loss)}/></div></Card>}
+        {view === "Calendar" && <Card title="Verified economic events"><p className="muted">
+          {state?.calendar ? `Coverage expires ${at(state.calendar.valid_until)}` : "Verified calendar coverage is unavailable."}</p>
+          <Rows header={["Time","Event","Source"]} rows={(state?.calendar?.events || []).map(row => [at(row.t),row.title,row.source])}/></Card>}
+        {view === "Broker" && <Card title="Exness demo connection"><p>{status}</p><p className="muted">{account?.symbol || "No symbol received"}</p>
+          <p className="muted">Last broker quote {at(account?.tick_time)}</p></Card>}
+        {view === "API usage" && <Card title="OpenAI API usage this month"><div className="metrics">
+          <Metric label="Requests reserved" value={state?.usage.calls ?? "—"}/><Metric label="Input tokens" value={state?.usage.input_tokens ?? "—"}/>
+          <Metric label="Output tokens" value={state?.usage.output_tokens ?? "—"}/><Metric label="Estimated USD" value={fmt(state?.usage.estimated_usd, 4)}/>
+        </div></Card>}
+        {view === "System logs" && <Card title="Audit log"><Rows header={["Time","Event","Details"]}
+          rows={(state?.events || []).map(row => [at(row.t),readable(row.code),row.detail])}/></Card>}
+        {view === "Notifications" && <Card title="Risk and broker alerts"><Rows header={["Time","Event","Details"]}
+          rows={(state?.events || []).filter(row => row.code === "reconcile_required" || row.code === "broker_ack").map(row => [at(row.t),readable(row.code),row.detail])}/></Card>}
+        {view === "Settings" && <Card title="Display preferences"><button onClick={() => setLight(!light)}>
+          {light ? <Moon size={16}/> : <Sun size={16}/>} {light ? "Use dark theme" : "Use light theme"}</button></Card>}
+        <footer><ShieldCheck size={15}/> Demo account only <Activity size={15}/> Broker stops are independent of AI</footer>
+      </main>
+    </div>
+  </div>;
+}
