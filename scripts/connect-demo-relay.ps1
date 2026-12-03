@@ -19,11 +19,12 @@ $goldProcesses = @(Get-Process -Name terminal64 -ErrorAction SilentlyContinue | 
 if ($goldProcesses.Count -ne 1 -or $goldProcesses[0].MainWindowHandle -eq 0) {
     throw 'Open the Exness MT5 desktop and sign in to the USD demo account.'
 }
-$goldLog = Get-ChildItem -LiteralPath (Join-Path $goldData.FullName 'logs') -Filter '*.log' -File |
-    Where-Object Name -Match '^[0-9]{8}[.]log$' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-if (-not $goldLog) { throw 'MT5 session journal is unavailable.' }
-$goldJournal = @(Get-Content -LiteralPath $goldLog.FullName -Tail 100)
-$goldAuth = $goldJournal | Select-String "authorized on Exness-MT5" | Select-Object -Last 1
+$goldLogs = @(Get-ChildItem -LiteralPath (Join-Path $goldData.FullName 'logs') -Filter '*.log' -File |
+    Where-Object Name -Match '^[0-9]{8}[.]log$' | Sort-Object Name -Descending | Select-Object -First 2 |
+    Sort-Object Name)
+if (-not $goldLogs.Count) { throw 'MT5 session journal is unavailable.' }
+$goldJournal = @($goldLogs | ForEach-Object { Get-Content -LiteralPath $_.FullName -Tail 500 })
+$goldAuth = $goldJournal | Select-String "authorized on " | Select-Object -Last 1
 if (-not $goldAuth -or $goldAuth.Line -notmatch 'authorized on Exness-MT5(Trial|Demo)') {
     throw 'The active Exness demo login could not be confirmed.'
 }
