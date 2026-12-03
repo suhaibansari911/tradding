@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Activity, ArrowDownToLine, ChartCandlestick, CircleStop, LogOut, Moon, Play, ShieldCheck, Sun } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import MarketChart, { type Candle, type ChartDeal, type ChartPosition } from "../components/chart";
+import SessionClock from "../components/session-clock";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -115,6 +116,7 @@ export default function Page() {
   const [token, setToken] = useState("");
   const [localSession, setLocalSession] = useState(false);
   const [checkingSession, setCheckingSession] = useState(!auth);
+  const [cloudSetupNeeded, setCloudSetupNeeded] = useState(false);
   const [sessionProblem, setSessionProblem] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -152,6 +154,11 @@ export default function Page() {
 
   useEffect(() => {
     if (!auth) {
+      if (!["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) {
+        setCloudSetupNeeded(true);
+        setCheckingSession(false);
+        return;
+      }
       const controller = new AbortController();
       async function restore() {
         try {
@@ -278,6 +285,14 @@ export default function Page() {
 
   const theme = light ? "frame light" : "frame";
   if (checkingSession) return <main className={theme}><div className="signin" role="status">Checking dashboard session…</div></main>;
+  if (cloudSetupNeeded) return <main className={theme}>
+    <div className="cloud-setup">
+      <div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
+      <h1>Market overview</h1>
+      <div className="notice" role="status">Cloud sign-in setup is pending. MT5 charts and trading will be available after sign-in and the trading engine are configured.</div>
+      <Card title="Session schedule"><SessionClock/></Card>
+    </div>
+  </main>;
   if (sessionProblem) return <main className={theme}><div className="signin">
     <h1>Dashboard reconnecting</h1><p className="muted">The local service could not check your saved session.</p>
     <button onClick={() => location.reload()}>Retry connection</button></div></main>;
@@ -288,7 +303,7 @@ export default function Page() {
       <label>{auth ? "Password" : "Local operator token"}<input type="password" autoComplete={auth ? "current-password" : "off"} value={password}
         onChange={e => setPassword(e.target.value)} required /></label>
       <button className="primary" type="submit" disabled={working}>Sign in</button>
-    </form>{message && <p role="alert" className="notice">{message}</p>}</div></main>;
+    </form>{message && <p role="alert" className="notice">{message}</p>}<SessionClock collapsed/></div></main>;
 
   const account = state?.account;
   const p = state?.performance;
@@ -382,6 +397,7 @@ export default function Page() {
             <MarketChart candles={state?.candles || []} forming={state?.forming_candle || null}
               positions={account?.positions || []} deals={state?.deals || []} light={light}
               timeframe={String(state?.settings.timeframe || "M15")}/>
+            <SessionClock/>
             {account?.positions.filter(position => position.managed).map(position =>
               <div className="trade-overlay-details" key={position.ticket}>
                 <span><strong>{position.side} {fmt(position.lots)} lot</strong> · Entry {price(position.open)}</span>

@@ -4,7 +4,8 @@ import {
   CandlestickSeries, LineStyle, createChart, createSeriesMarkers, type IChartApi,
   type IPriceLine, type ISeriesApi, type ISeriesMarkersPluginApi, type SeriesMarker, type Time, type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import {day, sessionWindows} from "./market-sessions";
 
 export type Candle = {t: number; o: number; h: number; l: number; c: number};
 export type ChartPosition = {
@@ -29,6 +30,22 @@ export default function MarketChart({candles, forming, positions, deals, light, 
   const markerKey = useRef("");
   const lastClosed = useRef<number | null>(null);
   const lastForming = useRef<number | null>(null);
+  const latestBar = forming?.t ?? candles.at(-1)?.t;
+  const sessionMarkers = useMemo(() => {
+    const changes = new Map<number, string[]>();
+    if (latestBar === undefined) return changes;
+    const step = duration[timeframe] || 900;
+    for (const {name, windows} of sessionWindows(latestBar - day, latestBar + step)) {
+      for (const {start, end} of windows) {
+        for (const [at, action] of [[start, "opens"], [end, "closes"]] as const) {
+          if (at < latestBar - day || at > latestBar) continue;
+          const candle = at - at % step;
+          changes.set(candle, [...(changes.get(candle) || []), `${name} ${action}`]);
+        }
+      }
+    }
+    return changes;
+  }, [latestBar, timeframe]);
   useEffect(() => {
     if (!host.current) return;
     const chart = createChart(host.current, {
@@ -103,6 +120,11 @@ export default function MarketChart({candles, forming, positions, deals, light, 
     if (forming) barTimes.add(forming.t);
     const seconds = duration[timeframe] || 900;
     const markers: SeriesMarker<UTCTimestamp>[] = [];
+    for (const [bar, changes] of sessionMarkers) {
+      if (!barTimes.has(bar)) continue;
+      markers.push({id: "session-" + bar, time: bar as UTCTimestamp, position: "belowBar", shape: "square",
+        color: light ? "#49637a" : "#a0bdd4", text: changes.join(" · ")});
+    }
     const markedEntries = new Set<string>();
     const showEntry = (id: string, time: number | null | undefined, side: string) => {
       if (!time || markedEntries.has(id)) return;
@@ -128,10 +150,10 @@ export default function MarketChart({candles, forming, positions, deals, light, 
       markersRef.current?.setMarkers(markers);
       markerKey.current = key;
     }
-  }, [candles, forming, positions, deals, timeframe, light]);
+  }, [candles, forming, positions, deals, timeframe, light, sessionMarkers]);
 
   return <div className="chart-wrap">
-    <div className="chart" ref={host} aria-label={"XAU/USD " + timeframe + " candlestick chart with broker trade markers"} />
+    <div className="chart" ref={host} aria-label={"XAU/USD " + timeframe + " candlestick chart with session and broker trade markers"} />
     {!candles.length && !forming && <div className="empty chart-overlay">Waiting for candles from MT5.</div>}
   </div>;
 }

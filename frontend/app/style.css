@@ -47,6 +47,16 @@ h3 { font-size:1.1rem; font-weight:650; }
 .chart { height:360px; min-width:0; }
 .chart-wrap { position:relative; }
 .chart-overlay { position:absolute; inset:0; }
+.session-clock { display:grid; gap:10px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border); font-size:.85rem; }
+.session-clock-heading,.session-grid li div { display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between; }
+.session-grid,.session-overlaps ul { display:grid; gap:8px; padding:0; margin:0; list-style:none; }
+.session-grid { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
+.session-grid li { display:grid; gap:3px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; }
+.session-grid small { color:var(--muted); }
+.session-overlaps summary { cursor:pointer; min-height:44px; padding:10px 0; font-weight:650; }
+.session-overlaps li { display:flex; flex-wrap:wrap; gap:3px 12px; padding-bottom:6px; border-bottom:1px solid var(--border); }
+.session-overlaps li strong { min-width:145px; }
+.session-overlaps li span:last-child { font-variant-numeric:tabular-nums; }
 .empty { display:grid; place-items:center; color:var(--muted); border:1px dashed var(--border); border-radius:8px; text-align:center; }
 .muted,footer { color:var(--muted); }
 .price { font-size:1.55rem; letter-spacing:-.04em; }
@@ -63,6 +73,8 @@ label { display:grid; gap:5px; color:var(--muted); font-size:.87rem; text-transf
 input,select { max-width:100%; }
 input[type=checkbox] { width:20px; height:20px; }
 .signin { max-width:435px; margin:auto; padding:12vh 18px 35px; }
+.cloud-setup { max-width:840px; margin:auto; padding:clamp(16px,5vh,50px) 0; }
+.cloud-setup h1 { margin-block:12px 18px; }
 .signin .brand { margin-bottom:20px; }
 .signin form { display:grid; gap:12px; margin-block:22px; }
 footer { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:.83rem; padding:6px 0; }
