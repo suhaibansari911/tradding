@@ -41,6 +41,24 @@ class BacktestRequest(StrictModel):
         return self
 
 
+def mt5_history_job(snapshot, archive, settings):
+    """Build a simulation from archived closed M15 candles and signed MT5 higher-timeframe bars."""
+    if not snapshot:
+        return None
+    frames = snapshot["candles"]
+    data = {tf: frames.get(tf, []) for tf in ("H1", "H4")}
+    data["M15"] = archive
+    confirmations = [rows[199]["t"] + SECONDS[tf] for tf, rows in data.items()
+                     if tf != "M15" and len(rows) >= 200]
+    if len(archive) < 250 or not confirmations:
+        return None
+    start = max(archive[199]["t"] + SECONDS["M15"], min(confirmations))
+    if sum(bar["t"] >= start for bar in archive) < 10:
+        return None
+    return BacktestRequest(candles=data, start=start, end=archive[-1]["t"], initial=settings.initial_capital,
+                           risk_pct=settings.risk_percent)
+
+
 def simulate(job):
     from bisect import bisect_right
 

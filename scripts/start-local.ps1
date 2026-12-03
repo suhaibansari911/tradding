@@ -1,4 +1,4 @@
-param([switch]$BackendOnly, [switch]$FrontendOnly, [switch]$EnableDemoExecution)
+param([switch]$BackendOnly, [switch]$FrontendOnly, [switch]$EnableDemoExecution, [switch]$ConnectDesktopMT5)
 
 $ErrorActionPreference = 'Stop'
 $goldRoot = Split-Path -Parent $PSScriptRoot
@@ -40,6 +40,13 @@ if (-not $FrontendOnly) {
     }
     if (-not $goldOK) { throw 'Backend startup timed out.' }
     "FastAPI listening on http://127.0.0.1:8870 (PID $($goldBackend.Id))."
+}
+if ($ConnectDesktopMT5) {
+    & (Join-Path $PSScriptRoot 'connect-demo-relay.ps1')
+    $goldWatch = Join-Path $PSScriptRoot 'supervise-mt5.ps1'
+    $null = Start-Process -FilePath (Get-Command pwsh).Source -WindowStyle Hidden -ArgumentList (
+        '-NoProfile -File "{0}"' -f $goldWatch
+    )
 }
 if ($BackendOnly) { exit }
 $goldFrontend = Join-Path $goldRoot 'frontend'

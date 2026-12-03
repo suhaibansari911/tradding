@@ -8,4 +8,6 @@ The EA pushes bid/ask, account values, contract specs, positions, order counts, 
 
 For Windows localhost, `scripts/connect-demo-relay.ps1` installs the compiled EA, adds its local preset and starts the signed shared-folder relay. The current candle and quote are refreshed every two seconds. The forming candle is displayed for monitoring and remains outside strategy inputs.
 
+On a PC with an Exness USD demo session open in MT5, run `pwsh -NoProfile -File scripts/start-local.ps1 -ConnectDesktopMT5` from the project root after installing project dependencies. The launcher compiles and attaches the bridge and the read-only calendar script. Add `-EnableDemoExecution` if the PC should be able to execute demo orders. The calendar fetches on connection, checks for MT5 changes every five seconds, and refreshes the full schedule every minute. The dashboard refreshes its Calendar tab automatically.
+
 The current read-only local validation used the signed Windows probe. MetaEditor compiled the native bridge with no errors or warnings. Native HTTPS traffic, broker order execution/closure, post-fill change requests and 48-hour operation remain unverified. Inspect the terminal and Experts journals for WebRequest allowlist or broker errors.

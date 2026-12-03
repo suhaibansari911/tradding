@@ -2,7 +2,7 @@
 
 import { createClient } from "@supabase/supabase-js";
 import { Activity, ArrowDownToLine, ChartCandlestick, CircleStop, LogOut, Moon, Play, ShieldCheck, Sun } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import MarketChart, { type Candle, type ChartDeal, type ChartPosition } from "../components/chart";
 import SessionClock from "../components/session-clock";
 import {hostedOrigin, useDesktopPairing} from "../components/desktop-pairing";
@@ -18,6 +18,10 @@ type Settings = Record<string, string | number | boolean>;
 type Position = ChartPosition & {lots: number; net_floating: number; estimated_sl: number | null; estimated_tp: number | null};
 type Deal = ChartDeal;
 type EventRow = {id: number; t: number; code: string; detail: string};
+type CalendarEvent = {t: number; title: string; source: string; currency: string; importance: string;
+  timed: boolean; actual: number | null; forecast: number | null; previous: number | null};
+type LiveQuote = {symbol: string; broker_ms: number; received_ms: number; bid: number; ask: number;
+  digits: number; point: number; forming: Record<string, Candle | null>};
 type State = {
   connected: boolean; engine: string; execution_enabled: boolean; trade_ready: boolean; settings: Settings;
   feed: {status: "live" | "quote_paused" | "reconnecting" | "offline"; last_sync: number | null; recovery: boolean};
@@ -28,7 +32,8 @@ type State = {
   advisory: {decision: string; confidence: number; trend: string; reasoning: string; expires_at: string; risk_assessment: string} | null;
   performance: {today: number; realized: number; realized_profit: number; realized_loss: number; count: number; wins: number; losses: number; average_win: number | null;
     average_loss: number | null; profit_factor: number | null; drawdown_pct: number | null};
-  calendar: {valid_until: number; events: {t: number; title: string; source: string}[]} | null;
+  calendar: {valid_until: number; observed_at: number | null; coverage_until: number | null;
+    source: string; events: CalendarEvent[]} | null;
   market_context: {active: string[]} | null;
   usage: {calls: number; input_tokens: number; output_tokens: number; estimated_usd: number};
   deals: Deal[]; events: EventRow[];
@@ -36,12 +41,18 @@ type State = {
 };
 type Backtest = {count: number; net: number; ending_equity: number; max_drawdown: number;
   profit_factor: number | null; method: string; trades: {opened: number; side: string; net: number}[]};
+type BacktestHistory = {timeframe: string; bars: number; start: number | null; end: number | null;
+  ready: boolean; current: boolean; result: Backtest | null};
 const fmt = (value?: number | null, precision = 2) => value == null ? "—" :
   value.toLocaleString("en-US", {maximumFractionDigits: precision, minimumFractionDigits: precision});
 const usd = (value?: number | null) => value == null ? "—" : "$" + fmt(value);
 const price = (value: number) => value > 0 ? fmt(value, 3) : "—";
 const pnl = (value?: number | null) => value == null ? "—" : value < 0 ? "−" + usd(-value) : usd(value);
 const at = (value?: number | null) => value ? new Date(value * 1000).toLocaleString() : "—";
+const calendarClock = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Karachi", dateStyle: "medium", timeStyle: "medium",
+});
+const calendarDay = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Karachi", dateStyle: "medium"});
 const readable = (value: string) => value.replaceAll("_", " ");
 
 class EngineError extends Error {
@@ -88,13 +99,13 @@ function exportCSV(deals: Deal[]) {
 
 const riskFields = new Set(["daily_loss", "weekly_loss", "risk_percent", "max_consecutive_losses",
   "max_daily_trades", "loss_cooldown_minutes", "max_drawdown_pct", "max_spread", "max_atr", "min_free_margin",
-  "require_news", "blackout_before_min", "blackout_after_min"]);
+  "require_news", "require_overlap", "blackout_before_min", "blackout_after_min"]);
 const configFields = new Set(["timeframe", "profit_target", "loss_cap", "fixed_lot", "initial_capital", "session_start_utc",
   "session_end_utc", "estimated_round_trip_commission_per_lot", "estimated_swap_cost_per_lot", "slippage_ticks"]);
 const exitPresets = [[3, 1], [4, 1.5], [5, 2], [6, 2.5], [7, 3],
   [8, 3], [8, 4], [9, 4], [10, 4], [10, 5]] as const;
 const settingLabels: Record<string, string> = {fixed_lot: "Fixed lot (0 for dynamic)",
-  profit_target: "Profit target (USD)", loss_cap: "Maximum loss (USD)"};
+  profit_target: "Profit target (USD)", loss_cap: "Maximum loss (USD)", require_overlap: "Require overlapping sessions"};
 
 function exitPresetValue(settings: Settings) {
   return exitPresets.find(([profit, loss]) => profit === settings.profit_target && loss === settings.loss_cap)?.join("/") ?? "";
@@ -128,15 +139,21 @@ export default function Page() {
   const [password, setPassword] = useState("");
   const [view, setView] = useState<View>("Overview");
   const [state, setState] = useState<State | null>(null);
+  const [quote, setQuote] = useState<LiveQuote | null>(null);
+  const lastSnapshotEvent = useRef(0);
   const [light, setLight] = useState(false);
   const [message, setMessage] = useState("");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [overviewPreset, setOverviewPreset] = useState<string | null>(null);
   const [testFile, setTestFile] = useState<File | null>(null);
   const [test, setTest] = useState<Backtest | null>(null);
+  const [testHistory, setTestHistory] = useState<BacktestHistory | null>(null);
+  const [autoTesting, setAutoTesting] = useState(false);
+  const uploadedResults = useRef(false);
+  const [testSource, setTestSource] = useState<"MT5 history" | "Uploaded candles">("MT5 history");
   const [working, setWorking] = useState(false);
   const [closeRequest, setCloseRequest] = useState<{ticket: string; id: string} | null>(null);
-  const {connected: desktopConnected, connect, disconnect, request, status: desktopStatus} = useDesktopPairing();
+  const {connected: desktopConnected, approved: desktopApproved, connect, disconnect, finish, request, status: desktopStatus} = useDesktopPairing();
   const engine = useCallback(<T,>(path: string, key: string, init?: RequestInit) =>
     fetchEngine<T>(path, key, init, desktopConnected ? request : undefined), [desktopConnected, request]);
 
@@ -160,9 +177,61 @@ export default function Page() {
   useEffect(() => {
     if (!token && !localSession && !desktopConnected) return;
     void refresh(token, true);
-    const interval = setInterval(() => {if (!document.hidden) void refresh(token);}, 2000);
-    return () => clearInterval(interval);
+    const refreshVisible = () => {if (!document.hidden) void refresh(token);};
+    const interval = setInterval(() => {
+      if (Date.now() - lastSnapshotEvent.current > 3000) refreshVisible();
+    }, 2000);
+    document.addEventListener("visibilitychange", refreshVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refreshVisible);
+    };
   }, [token, localSession, desktopConnected, refresh]);
+
+  useEffect(() => {
+    if (!token && !localSession && !desktopConnected) return;
+    const controller = new AbortController();
+    async function subscribe() {
+      while (!controller.signal.aborted) {
+        try {
+          const init = {signal: controller.signal, cache: "no-store" as const};
+          const response = desktopConnected ? await request("quote-stream", init) :
+            await fetch("/engine/quote-stream", {...init, headers: token ? {Authorization: "Bearer " + token} : {}});
+          if (response.status === 401 || response.status === 404) return;
+          if (!response.ok || !response.body) throw new Error("Stream unavailable");
+          const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+          let buffer = "";
+          try {
+            while (!controller.signal.aborted) {
+              const chunk = await reader.read();
+              if (chunk.done) break;
+              buffer += chunk.value;
+              const events = buffer.split("\n\n");
+              buffer = events.pop() || "";
+              for (const event of events) {
+                if (event.startsWith("event: snapshot\n")) {
+                  lastSnapshotEvent.current = Date.now();
+                  if (!document.hidden) void refresh(token);
+                } else if (!document.hidden && event.startsWith("data: ")) {
+                  const tick: LiveQuote = JSON.parse(event.slice(6));
+                  setQuote(previous => !previous || tick.broker_ms >= previous.broker_ms ? tick : previous);
+                }
+              }
+            }
+          } finally {
+            await reader.cancel().catch(() => {});
+          }
+        } catch {
+          // The regular dashboard poll covers gaps while the stream reconnects.
+        }
+        if (!controller.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1200));
+      }
+    }
+    lastSnapshotEvent.current = 0;
+    setQuote(null);
+    void subscribe();
+    return () => controller.abort();
+  }, [token, localSession, desktopConnected, request, refresh]);
 
   useEffect(() => {
     if (window.location.origin === hostedOrigin) {
@@ -230,6 +299,47 @@ export default function Page() {
     const end = setTimeout(() => clearInterval(interval), 8000);
     return () => {clearInterval(interval); clearTimeout(end);};
   }, [closeRequest, refresh, token]);
+
+  useEffect(() => {
+    if (view !== "Backtest") return;
+    let current = true;
+    let fetching = false;
+    async function updateHistory() {
+      if (fetching || document.hidden) return;
+      fetching = true;
+      try {
+        const history = await engine<BacktestHistory>("backtest/history", token);
+        if (!current) return;
+        setTestHistory(history);
+        if (uploadedResults.current) return;
+        if (history.result) {
+          setTest(history.result);
+          setTestSource("MT5 history");
+        }
+        if (history.ready && !history.current) {
+          setAutoTesting(true);
+          try {
+            const result = await engine<Backtest>("backtest/history", token, {method: "POST"});
+            if (current && !uploadedResults.current) setTest(result);
+          } finally {
+            if (current) setAutoTesting(false);
+          }
+        }
+      } catch (error) {
+        if (current && !(error instanceof EngineError && error.status === 429)) {
+          setMessage(error instanceof Error ? error.message : "Could not read MT5 history.");
+        }
+      } finally {
+        fetching = false;
+      }
+    }
+    void updateHistory();
+    const timer = window.setInterval(updateHistory, 15_000);
+    return () => {
+      current = false;
+      window.clearInterval(timer);
+    };
+  }, [view, engine, token]);
 
   async function signIn(e: React.FormEvent) {
     e.preventDefault();
@@ -311,13 +421,18 @@ export default function Page() {
     }
   }
 
-  async function backtest() {
-    if (!testFile || working) return;
+  async function backtest(useHistory: boolean) {
+    if (working || (useHistory ? !testHistory?.ready : !testFile)) return;
     setWorking(true);
     setMessage("");
     try {
-      if (testFile.size > 2_000_000) throw new Error("Select a JSON file under 2 MB.");
-      setTest(await engine<Backtest>("backtest", token, {method: "POST", body: await testFile.text()}));
+      if (!useHistory && testFile && testFile.size > 2_000_000) throw new Error("Select a JSON file under 2 MB.");
+      const result = await engine<Backtest>(useHistory ? "backtest/history" : "backtest", token, {
+        method: "POST", body: useHistory ? undefined : await testFile?.text(),
+      });
+      setTest(result);
+      uploadedResults.current = !useHistory;
+      setTestSource(useHistory ? "MT5 history" : "Uploaded candles");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Backtest failed");
     } finally {
@@ -327,13 +442,14 @@ export default function Page() {
 
   const theme = light ? "frame light" : "frame";
   const desktopConnect = canPairDesktop && hostedAccess && <div className="desktop-connect-control">
-    <button className="primary" type="button" onClick={() => {
+    {desktopApproved ? <button className="primary" type="button" onClick={() => void finish()}>Finish desktop connection</button> :
+      <button className="primary" type="button" onClick={() => {
       setState(null);
       setSettings(null);
       setCloseRequest(null);
       setMessage("");
       connect();
-    }}>Connect Desktop MT5</button>
+    }}>Connect Desktop MT5</button>}
     <p className="muted">Open this page on the same PC as MT5 and the Gold AI Trader local dashboard.</p>
     {desktopStatus && <p role="status">{desktopStatus}</p>}
   </div>;
@@ -371,6 +487,9 @@ export default function Page() {
     </form>{desktopConnect}{message && <p role="alert" className="notice">{message}</p>}<SessionClock collapsed/></div></main>;
 
   const account = state?.account;
+  const liveTick = quote && quote.symbol === account?.symbol && Date.now() - quote.received_ms < 5000 ? quote : null;
+  const chartTimeframe = String(state?.settings.timeframe || "M15");
+  const forming = liveTick?.forming[chartTimeframe] || state?.forming_candle || null;
   const p = state?.performance;
   const floating = account?.positions.reduce((sum, row) => sum + row.net_floating, 0);
   const feedStatus = state?.feed?.status ?? (state?.connected ? "live" : "offline");
@@ -460,9 +579,9 @@ export default function Page() {
         {(view === "Overview" || view === "Market") && <div className="market">
           <Card title={`${account?.symbol || "XAU/USD"} · ${state?.settings.timeframe || "M15"}`}>
             <p className="muted">{feedStatus === "live" ? state?.forming_candle ? "Live MT5 candle" : "Closed MT5 candles" : "Last MT5 candles received"}</p>
-            <MarketChart candles={state?.candles || []} forming={state?.forming_candle || null}
+            <MarketChart candles={state?.candles || []} forming={forming}
               positions={account?.positions || []} deals={state?.deals || []} light={light}
-              timeframe={String(state?.settings.timeframe || "M15")}/>
+              timeframe={chartTimeframe}/>
             <SessionClock/>
             {account?.positions.filter(position => position.managed).map(position =>
               <div className="trade-overlay-details" key={position.ticket}>
@@ -472,8 +591,11 @@ export default function Page() {
                 <button className="danger" type="button" disabled={!canClose} onClick={() => closePosition(position)}>Close trade</button>
               </div>)}
           </Card>
-          <div className="stack"><Card title="Live quote"><strong className="price">{usd(account?.bid)}</strong>
-            <p className="muted">Bid · Ask {usd(account?.ask)}</p><p className="muted">{at(account?.tick_time)}</p></Card>
+          <div className="stack"><Card title="Live quote">
+            <strong className="price">{liveTick ? fmt(liveTick.bid, liveTick.digits) : price(account?.bid ?? 0)}</strong>
+            <p className="muted">Bid · Ask {liveTick ? fmt(liveTick.ask, liveTick.digits) : price(account?.ask ?? 0)}</p>
+            <p className="muted">{liveTick ? `${new Date(liveTick.broker_ms).toISOString().slice(11, 23)} UTC · ${Math.round((liveTick.ask - liveTick.bid) / liveTick.point)} points spread` : at(account?.tick_time)}</p>
+          </Card>
           <Card title="Engine status"><p className="state">{state?.engine || "Waiting for backend"}</p>
             <p className="muted">{state?.engine === "emergency" ?
               "New entries are blocked. Reset emergency stop to return to Stopped." :
@@ -518,10 +640,20 @@ export default function Page() {
         {view === "Strategy" && <Card title="Strategy settings">{settingsForm(key => configFields.has(key))}</Card>}
         {view === "Risk" && <Card title="Risk settings"><p className="muted">$5 on a $100 account is 5% per trade. Set risk percent to 0.5–1 to use a more conservative limit.</p>{settingsForm(key => riskFields.has(key))}</Card>}
         {view === "API settings" && <Card title="AI settings"><p className="muted">Model, key, token rates and budget are configured on the backend.</p>{settingsForm(key => key.startsWith("ai_"))}</Card>}
-        {view === "Backtest" && <Card title="Historical evaluation"><p className="muted">Upload JSON with the historical candles, date range and paper execution costs.</p>
-          <input type="file" aria-label="Historical backtest JSON" accept=".json,application/json" onChange={e => setTestFile(e.target.files?.[0] || null)}/>
-          <button className="primary" disabled={!testFile || working} onClick={() => void backtest()}>Run backtest</button>
-          {test && <><p>{test.method}</p><div className="metrics">
+        {view === "Backtest" && <Card title="Historical evaluation">
+          <p className="muted">{testHistory ? `${testHistory.bars} closed ${testHistory.timeframe} candles from MT5.`
+            : "Checking available MT5 history…"}</p>
+          {testHistory?.start && testHistory.end && <p className="muted">
+            Available evaluation range {calendarClock.format(testHistory.start * 1000)} to {calendarClock.format(testHistory.end * 1000)} PKT.
+          </p>}
+          {testHistory && !testHistory.ready && <p className="muted">Waiting for enough closed MT5 candles and higher-timeframe history.</p>}
+          {autoTesting && <p className="muted" role="status">Running historical evaluation from MT5…</p>}
+          <button className="primary" disabled={!testHistory?.ready || working || autoTesting} onClick={() => void backtest(true)}>Run on MT5 history</button>
+          <details className="session-overlaps"><summary>Use a JSON file</summary>
+            <input type="file" aria-label="Historical backtest JSON" accept=".json,application/json" onChange={e => setTestFile(e.target.files?.[0] || null)}/>
+            <button disabled={!testFile || working} onClick={() => void backtest(false)}>Run uploaded backtest</button>
+          </details>
+          {test && <><p><strong>{testSource}</strong> · {test.method}</p><div className="metrics">
             <Metric label="Trades" value={test.count}/><Metric label="Net result" value={usd(test.net)}/>
             <Metric label="Ending equity" value={usd(test.ending_equity)}/><Metric label="Max drawdown" value={fmt(test.max_drawdown) + "%"}/>
           </div><Rows header={["Opened","Side","Net"]} rows={test.trades.map(row => [at(row.opened),row.side,usd(row.net)])}/></>}</Card>}
@@ -530,9 +662,19 @@ export default function Page() {
           <Metric label="Win rate" value={p?.count ? fmt(p.wins / p.count * 100) + "%" : "—"}/>
           <Metric label="Profit factor" value={fmt(p?.profit_factor)}/><Metric label="Average win" value={usd(p?.average_win)}/>
           <Metric label="Average loss" value={usd(p?.average_loss)}/></div></Card>}
-        {view === "Calendar" && <Card title="Verified economic events"><p className="muted">
-          {state?.calendar ? `Coverage expires ${at(state.calendar.valid_until)}` : "Verified calendar coverage is unavailable."}</p>
-          <Rows header={["Time","Event","Source"]} rows={(state?.calendar?.events || []).map(row => [at(row.t),row.title,row.source])}/></Card>}
+        {view === "Calendar" && <Card title="Economic calendar">
+          {state?.calendar ? <>
+            <p className={state.connected ? "gain" : "muted"}>{state.connected ? "Auto-updating" : "Waiting for MT5 to reconnect"} · {state.calendar.source}</p>
+            {state.calendar.observed_at && <p className="muted">Last verified {calendarClock.format(state.calendar.observed_at * 1000)} PKT</p>}
+            {state.calendar.coverage_until && <p className="muted">Scheduled coverage through {calendarClock.format(state.calendar.coverage_until * 1000)} PKT</p>}
+            <Rows header={["Time (PKT)","Currency","Event","Impact","Actual","Forecast","Previous"]}
+              rows={[...state.calendar.events].sort((a, b) => a.t - b.t).map(row => [
+                row.timed ? calendarClock.format(row.t * 1000) : `${calendarDay.format(row.t * 1000)} · Time unconfirmed`,
+                row.currency, row.title, row.importance, row.actual ?? "—", row.forecast ?? "—", row.previous ?? "—",
+              ])}/>
+          </> : <p className="muted">{state?.connected ?
+            "Waiting for a verified calendar update from MT5." : "Connect MT5 to fetch the economic calendar automatically."}</p>}
+        </Card>}
         {view === "Broker" && <Card title="Exness demo connection"><p>{status}</p><p className="muted">{account?.symbol || "No symbol received"}</p>
           <p className="muted">Last broker quote {at(account?.tick_time)}</p></Card>}
         {view === "API usage" && <Card title="OpenAI API usage this month"><div className="metrics">

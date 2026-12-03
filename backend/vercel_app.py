@@ -10,9 +10,9 @@ from fastapi.responses import StreamingResponse
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 OPERATOR_ROUTES = {
-    "GET": {"dashboard", "quote-stream"},
+    "GET": {"dashboard", "quote-stream", "backtest/history"},
     "PUT": {"settings"},
-    "POST": {"backtest", "control/start", "control/stop", "control/emergency-stop"},
+    "POST": {"backtest", "backtest/history", "control/start", "control/stop", "control/emergency-stop"},
 }
 
 

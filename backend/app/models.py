@@ -165,7 +165,7 @@ class Settings(StrictModel):
     estimated_swap_cost_per_lot: Money = 0
     slippage_ticks: Annotated[int, Field(ge=0, le=1000)] = 10
     require_news: bool = True
-    require_overlap: bool = True
+    require_overlap: bool = False
     overlap_min_samples: Annotated[int, Field(ge=12, le=200)] = 20
     overlap_volatility_cap: Annotated[float, Field(gt=1, le=5)] = 1.75
     blackout_before_min: Annotated[int, Field(ge=0, le=180)] = 30

@@ -32,10 +32,26 @@ $goldOtherExpert = $goldJournal[($goldAuth.LineNumber - 1)..($goldJournal.Count 
     Select-String 'expert .*loaded successfully' | Where-Object { $_.Line -notmatch 'expert GoldAIBridge ' }
 if ($goldOtherExpert) { throw 'An unrelated Expert Advisor appears in the current session.' }
 
-$goldBridge = Join-Path $goldRoot 'mt5-bridge/GoldAIBridge.ex5'
-$goldNews = Join-Path $goldRoot 'mt5-bridge/GoldAINews.ex5'
-if (-not (Test-Path -LiteralPath $goldBridge)) { throw 'Compile GoldAIBridge.mq5 in MetaEditor first.' }
-if (-not (Test-Path -LiteralPath $goldNews)) { throw 'Compile GoldAINews.mq5 in MetaEditor first.' }
+function Get-GoldCompiledProgram([string]$Name) {
+    $goldSource = Get-Item -LiteralPath (Join-Path $goldRoot "mt5-bridge/$Name.mq5")
+    $goldBinary = [IO.Path]::ChangeExtension($goldSource.FullName, '.ex5')
+    $goldOutput = Get-Item -LiteralPath $goldBinary -ErrorAction SilentlyContinue
+    if (-not $goldOutput -or $goldOutput.LastWriteTimeUtc -lt $goldSource.LastWriteTimeUtc) {
+        $goldEditor = Join-Path (Split-Path -Parent $goldTerminal) 'MetaEditor64.exe'
+        $goldLogFolder = Join-Path $goldRoot 'data'
+        [void](New-Item -ItemType Directory -Path $goldLogFolder -Force)
+        $goldCompileLog = Join-Path $goldLogFolder "$Name-compile.log"
+        $goldArgs = '/compile:"{0}" /log:"{1}"' -f $goldSource.FullName, $goldCompileLog
+        $null = Start-Process -FilePath $goldEditor -ArgumentList $goldArgs -WindowStyle Hidden -Wait -PassThru
+        $goldOutput = Get-Item -LiteralPath $goldBinary -ErrorAction SilentlyContinue
+        if (-not $goldOutput -or $goldOutput.LastWriteTimeUtc -lt $goldSource.LastWriteTimeUtc) {
+            throw "MetaEditor could not compile $Name. See $goldCompileLog."
+        }
+    }
+    return $goldBinary
+}
+$goldBridge = Get-GoldCompiledProgram 'GoldAIBridge'
+$goldNews = Get-GoldCompiledProgram 'GoldAINews'
 $goldCommon = Join-Path $goldMeta 'Common/Files'
 $goldPresets = Join-Path $goldData.FullName 'MQL5/Presets'
 [void](New-Item -ItemType Directory -Path $goldCommon -Force)

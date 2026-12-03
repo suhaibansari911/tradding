@@ -5,70 +5,90 @@ import {useCallback, useEffect, useRef, useState} from "react";
 export const desktopOrigin = "http://127.0.0.1:3030";
 export const hostedOrigin = "https://tradding-ashy.vercel.app";
 export const pairingId = /^[0-9a-f-]{36}$/;
+const localEngine = "http://127.0.0.1:8870";
+const storageKey = "gold-desktop-link";
+const capabilityPattern = /^[A-Za-z0-9_-]{43}$/;
 
-type Reply = {id: string; status: number; body: unknown};
-type Pending = {finish: (response: Response) => void; fail: (error: Error) => void; timer: number};
-const disconnected = "Desktop disconnected. Open the local dashboard and pair again.";
+function desktopFetch(capability: string, path: string, init: RequestInit = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Desktop ${capability}`);
+  if (init.body != null) headers.set("Content-Type", "application/json");
+  const options: RequestInit & {targetAddressSpace: "loopback"} = {
+    ...init, headers, cache: "no-store", credentials: "omit", redirect: "error", targetAddressSpace: "loopback",
+  };
+  return fetch(`${localEngine}/api/${path}`, options);
+}
 
 export function useDesktopPairing() {
   const popup = useRef<Window | null>(null);
   const challenge = useRef("");
-  const port = useRef<MessagePort | null>(null);
-  const pending = useRef(new Map<string, Pending>());
+  const capability = useRef("");
   const [connected, setConnected] = useState(false);
+  const [approved, setApproved] = useState(false);
   const [status, setStatus] = useState("");
 
   const disconnect = useCallback((message = "") => {
     popup.current?.close();
     popup.current = null;
-    port.current?.close();
-    port.current = null;
-    for (const request of pending.current.values()) {
-      window.clearTimeout(request.timer);
-      request.fail(new Error(disconnected));
+    if (capability.current) {
+      void desktopFetch(capability.current, "session/desktop-link", {method: "DELETE"}).catch(() => {});
     }
-    pending.current.clear();
+    capability.current = "";
+    sessionStorage.removeItem(storageKey);
     setConnected(false);
+    setApproved(false);
     setStatus(message);
   }, []);
 
-  useEffect(() => {
-    function receive(event: MessageEvent) {
-      if (event.origin !== desktopOrigin || event.source !== popup.current ||
-          !event.data || event.data.challenge !== challenge.current) return;
-      if (event.data.type === "desktop-ready") {
-        setStatus("Approve the connection in the desktop window.");
-        popup.current?.postMessage({type: "host-verified", challenge: challenge.current}, desktopOrigin);
-      } else if (event.data.type === "desktop-connected" && event.ports.length === 1 && !port.current) {
-        port.current = event.ports[0];
-        port.current.onmessage = ({data}: MessageEvent<Reply>) => {
-          if (!data || typeof data.id !== "string" || !Number.isInteger(data.status) ||
-              data.status < 200 || data.status > 599) return;
-          const request = pending.current.get(data.id);
-          if (!request) return;
-          pending.current.delete(data.id);
-          window.clearTimeout(request.timer);
-          const noBody = [204, 205, 304].includes(data.status);
-          request.finish(noBody ? new Response(null, {status: data.status}) :
-            Response.json(data.body ?? {}, {status: data.status}));
-        };
+  const finish = useCallback(async () => {
+    const granted = capability.current;
+    if (!granted) return;
+    setStatus("Connecting to the local trading engine…");
+    try {
+      const response = await desktopFetch(granted, "dashboard");
+      if (capability.current !== granted) return;
+      if (response.status === 401) {
+        disconnect("Desktop link expired. Connect Desktop MT5 again.");
+      } else if (!response.ok) {
+        setStatus("The local trading engine is unavailable. Try again when it is online.");
+      } else {
+        sessionStorage.setItem(storageKey, granted);
         setConnected(true);
         setStatus("");
       }
+    } catch {
+      if (capability.current === granted) setStatus("Allow local network access in Chrome, then try again.");
     }
-    const check = window.setInterval(() => {
-      if (popup.current?.closed) disconnect(disconnected);
-    }, 1000);
-    const closeOnLeave = () => disconnect();
-    window.addEventListener("message", receive);
-    window.addEventListener("pagehide", closeOnLeave);
-    return () => {
-      window.clearInterval(check);
-      window.removeEventListener("message", receive);
-      window.removeEventListener("pagehide", closeOnLeave);
-      disconnect();
-    };
   }, [disconnect]);
+
+  useEffect(() => {
+    if (window.location.origin !== hostedOrigin) return;
+    const previous = sessionStorage.getItem(storageKey);
+    if (previous && capabilityPattern.test(previous)) {
+      capability.current = previous;
+      setApproved(true);
+      void navigator.permissions?.query({name: "loopback-network" as PermissionName}).then(result => {
+        if (result.state === "granted" && capability.current === previous) void finish();
+      }).catch(() => {});
+    }
+    function receive(event: MessageEvent) {
+      if (event.origin !== desktopOrigin || event.source !== popup.current ||
+          event.data?.challenge !== challenge.current) return;
+      if (event.data.type === "desktop-ready") {
+        setStatus("Approve the connection in the desktop window.");
+        popup.current?.postMessage({type: "host-verified", challenge: challenge.current}, desktopOrigin);
+      } else if (event.data.type === "desktop-approved" && typeof event.data.token === "string" &&
+                 capabilityPattern.test(event.data.token)) {
+        capability.current = event.data.token;
+        popup.current?.close();
+        popup.current = null;
+        setApproved(true);
+        setStatus("Desktop approved. Finish the connection to allow local network access.");
+      }
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [finish]);
 
   function connect() {
     if (popup.current && !popup.current.closed) {
@@ -78,23 +98,16 @@ export function useDesktopPairing() {
     challenge.current = crypto.randomUUID();
     popup.current = window.open(`${desktopOrigin}/desktop-connect#${challenge.current}`, "_blank",
       "popup,width=530,height=650");
-    setStatus(popup.current ? "Open the local dashboard on this PC if the connection window does not load." :
-      "Allow the connection popup in your browser, then try again.");
+    setStatus(popup.current ? "Waiting for desktop approval…" : "Allow the connection popup in your browser, then try again.");
   }
 
-  const request = useCallback((path: string, init: RequestInit): Promise<Response> => {
-    const current = port.current;
-    if (!current || !popup.current || popup.current.closed) return Promise.reject(new Error(disconnected));
-    return new Promise((finish, fail) => {
-      const id = crypto.randomUUID();
-      const timer = window.setTimeout(() => {
-        pending.current.delete(id);
-        fail(new Error("Desktop request timed out. Check the local dashboard before retrying a trade action."));
-      }, path === "backtest" ? 60_000 : 10_000);
-      pending.current.set(id, {finish, fail, timer});
-      current.postMessage({id, path, method: init.method || "GET", body: init.body});
+  const request = useCallback((path: string, init: RequestInit) => {
+    if (!capability.current) return Promise.reject(new Error("Connect Desktop MT5 again."));
+    return desktopFetch(capability.current, path, init).catch(error => {
+      if (init.signal?.aborted) throw error;
+      throw new Error("Desktop connection unavailable. Check MT5 and the local dashboard on this PC.");
     });
   }, []);
 
-  return {connected, connect, disconnect, request, status};
+  return {connected, approved, connect, disconnect, finish, request, status};
 }

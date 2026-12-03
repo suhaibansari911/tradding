@@ -5,14 +5,16 @@ from dataclasses import asdict
 from pathlib import Path
 from secrets import token_hex
 
+from .market_context import overlap_guard
 from .models import Settings
-from .risk import demo_test_buy
+from .risk import demo_test_buy, market_guard
 
 SCHEMA = """
 create table if not exists state (key text primary key, value text not null);
 create table if not exists nonces (nonce text primary key, t integer not null);
 create index if not exists nonces_time on nonces(t);
 create table if not exists browser_sessions (digest text primary key, expires integer not null);
+create table if not exists desktop_links (digest text primary key, session text not null, expires integer not null);
 create table if not exists commands (
   id text primary key, dedupe text not null unique, action text not null,
   state text not null, payload text not null, created integer not null,
@@ -84,6 +86,22 @@ class Store:
         with self.transaction() as db:
             db.execute("delete from browser_sessions where digest=?", (digest,))
 
+    def add_desktop_link(self, digest, session, now, expires):
+        with self.transaction() as db:
+            db.execute("delete from desktop_links where expires<=?", (now,))
+            db.execute("insert into desktop_links values (?,?,?)", (digest, session, expires))
+
+    def desktop_link_valid(self, digest, now):
+        with closing(self.connect()) as db:
+            return db.execute(
+                "select 1 from desktop_links d join browser_sessions b on d.session=b.digest "
+                "where d.digest=? and d.expires>? and b.expires>?", (digest, now, now),
+            ).fetchone() is not None
+
+    def remove_desktop_link(self, digest):
+        with self.transaction() as db:
+            db.execute("delete from desktop_links where digest=?", (digest,))
+
     def log(self, db, now, code, detail):
         db.execute("insert into events(t,code,detail) values (?,?,?)", (now, code, detail))
 
@@ -149,7 +167,7 @@ class Store:
             self.log(db, now, "command_queued", action)
             return command
 
-    def ingest(self, nonce, snapshot, now, allow_orders):
+    def ingest(self, nonce, snapshot, now, allow_orders, calendar=None):
         with self.transaction() as db:
             db.execute("delete from nonces where t < ?", (now - 90,))
             nonce_row = db.execute("insert or ignore into nonces values (?,?)", (nonce, now))
@@ -218,6 +236,22 @@ class Store:
                     self.log(db, now, "demo_test_blocked", "Quote, volume, margin or modeled risk invalid")
                     return None, True
                 row["payload"] = json.dumps({**payload, **asdict(order)})
+            elif action in {"BUY", "SELL"} and "signal_time" in payload:
+                settings = Settings.model_validate(self.value(db, "settings") or {})
+                signal = payload["signal_time"]
+                bars = snapshot.candles.get(settings.timeframe, [])
+                guard = market_guard(snapshot, settings, calendar, self.value(db, "equity_peak", 0), now,
+                                     test_companion=companion is not None)
+                if not guard and (not bars or bars[-1].t != signal):
+                    guard = "The confirming candle changed before dispatch"
+                if not guard and settings.require_overlap:
+                    context = self.value(db, "market_context")
+                    guard = overlap_guard(context, settings, signal, now) if context else "Overlap history is unavailable"
+                if guard:
+                    db.execute("update commands set state='cancelled', updated=? where id=?", (now, row["id"]))
+                    self.put(db, "decision", guard)
+                    self.log(db, now, "entry_recheck_blocked", guard)
+                    return None, True
             db.execute("update commands set state='sent', payload=?, updated=? where id=?",
                        (row["payload"], now, row["id"]))
             return row, True

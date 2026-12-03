@@ -2,6 +2,8 @@
 #property description "Gold AI Trader read-only native economic calendar feed"
 
 const string CalendarFile = "GoldAI-local.calendar";
+const int CalendarCheckSeconds = 5;
+const int CalendarFullRefreshSeconds = 60;
 
 string Quote(const string inputText)
 {
@@ -27,8 +29,9 @@ string CalendarSnapshot(const datetime now)
    long shift = (long)MathRound((double)(server - now) / 900.0) * 900;
    datetime horizon = server + 48 * 3600;
    MqlCalendarValue values[];
+   ResetLastError();
    int count = CalendarValueHistory(values, server - 12 * 3600, horizon);
-   if(count <= 0)
+   if(count < 0 || GetLastError() != 0)
       return "";
    string result = "[";
    int included = 0;
@@ -66,30 +69,53 @@ string CalendarSnapshot(const datetime now)
                        (long)now, (long)now + 240, (long)horizon - shift, result);
 }
 
+bool PublishCalendar(const string json)
+{
+   uchar bytes[];
+   int size = StringToCharArray(json, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
+   if(size <= 0 || size > 32000)
+      return false;
+   int file = FileOpen("GoldAI-local.calendar.tmp", FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(file == INVALID_HANDLE)
+      return false;
+   bool written = FileWriteArray(file, bytes, 0, size) == (uint)size;
+   FileClose(file);
+   return written && FileMove("GoldAI-local.calendar.tmp", FILE_COMMON, CalendarFile, FILE_COMMON | FILE_REWRITE);
+}
+
 void OnStart()
 {
    if(MQLInfoInteger(MQL_TESTER))
       return;
+   ulong changeId = 0;
+   ulong nextCheck = 0;
+   ulong nextFull = 0;
    while(!IsStopped())
    {
-      string json = CalendarSnapshot(TimeGMT());
-      if(json != "")
+      ulong pulse = GetTickCount64();
+      if(!TerminalInfoInteger(TERMINAL_CONNECTED) || AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
       {
-         uchar bytes[];
-         int size = StringToCharArray(json, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
-         if(size > 0 && size <= 32000)
+         changeId = 0;
+         nextCheck = 0;
+         nextFull = 0;
+      }
+      else if(pulse >= nextCheck)
+      {
+         nextCheck = pulse + CalendarCheckSeconds * 1000;
+         ulong priorId = changeId;
+         MqlCalendarValue changes[];
+         ResetLastError();
+         int changed = CalendarValueLast(changeId, changes);
+         if(changed >= 0 && GetLastError() == 0 && (changed > 0 || (priorId != 0 && changeId != priorId)))
+            nextFull = 0;
+         if(pulse >= nextFull)
          {
-            int file = FileOpen("GoldAI-local.calendar.tmp", FILE_WRITE | FILE_BIN | FILE_COMMON);
-            if(file != INVALID_HANDLE)
-            {
-               bool written = FileWriteArray(file, bytes, 0, size) == (uint)size;
-               FileClose(file);
-               if(written)
-                  FileMove("GoldAI-local.calendar.tmp", FILE_COMMON, CalendarFile, FILE_COMMON | FILE_REWRITE);
-            }
+            string json = CalendarSnapshot(TimeGMT());
+            bool published = json != "" && PublishCalendar(json);
+            int interval = published ? CalendarFullRefreshSeconds : CalendarCheckSeconds;
+            nextFull = GetTickCount64() + interval * 1000;
          }
       }
-      for(int second = 0; second < (json == "" ? 15 : 120) && !IsStopped(); ++second)
-         Sleep(1000);
+      Sleep(1000);
    }
 }

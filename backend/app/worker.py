@@ -93,7 +93,8 @@ def update(store, allow_orders, now):
         if error:
             store.write("decision", error)
             return
-    data = {**asdict(plan), "profit_target": config.profit_target, "loss_cap": config.loss_cap}
+    data = {**asdict(plan), "profit_target": config.profit_target, "loss_cap": config.loss_cap,
+            "signal_time": bars[-1].t}
     if companion:
         data["ticket"] = companion[0]
     queued = store.queue(study.side, f"{snapshot.symbol}:{bar_id}", data, int(time()))

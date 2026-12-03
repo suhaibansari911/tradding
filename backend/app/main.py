@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
 from hashlib import sha256
@@ -15,7 +16,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
 from .advisory import month_start
-from .backtest import BacktestRequest, simulate
+from .backtest import BacktestRequest, mt5_history_job, simulate
 from .models import LiveQuote, Settings, Snapshot
 from .notifications import config as notification_config
 from .notifications import run as notify
@@ -35,6 +36,7 @@ async def life(app):
     app.state.allow_orders = enabled("GOLD_ENABLE_DEMO_EXECUTION")
     app.state.quote = None
     app.state.quote_version = 0
+    app.state.snapshot_version = 0
     app.state.quote_event = asyncio.Event()
     tasks = [asyncio.create_task(run(app.state.store, app.state.allow_orders))]
     telegram = notification_config()
@@ -54,6 +56,15 @@ app = FastAPI(title="Gold AI Trader", lifespan=life, docs_url=None, redoc_url=No
 request_window = defaultdict(deque)
 BROWSER_SESSION = "gold_local_session"
 BROWSER_LIFETIME = 30 * 86400
+HOSTED_DASHBOARD = "https://tradding-ashy.vercel.app"
+DESKTOP_LINK_LIFETIME = 12 * 3600
+DESKTOP_ROUTES = {
+    "GET": {"/api/dashboard", "/api/backtest/history", "/api/quote-stream"},
+    "PUT": {"/api/settings"},
+    "POST": {"/api/backtest", "/api/backtest/history", "/api/control/start", "/api/control/stop",
+             "/api/control/emergency-stop"},
+    "DELETE": {"/api/session/desktop-link"},
+}
 
 
 def local_browser(request):
@@ -73,8 +84,22 @@ def check_local_origin(request):
         raise HTTPException(403, "Use the local dashboard to make changes")
 
 
+def desktop_route(method, path):
+    return path in DESKTOP_ROUTES.get(method, ()) or (
+        method == "POST" and re.fullmatch(r"/api/positions/[0-9]{1,20}/close", path)
+    )
+
+
 @app.middleware("http")
 async def boundary(request: Request, call_next):
+    desktop_origin = request.headers.get("Origin") == HOSTED_DASHBOARD and local_browser(request)
+    method = request.headers.get("Access-Control-Request-Method", "") if request.method == "OPTIONS" else request.method
+    desktop_cors = desktop_origin and desktop_route(method, request.url.path)
+    cors = {"Access-Control-Allow-Origin": HOSTED_DASHBOARD, "Vary": "Origin"} if desktop_cors else {}
+    if desktop_cors and request.method == "OPTIONS":
+        return Response(status_code=204, headers={**cors, "Access-Control-Allow-Methods": method,
+                                                  "Access-Control-Allow-Headers": "authorization, content-type",
+                                                  "Access-Control-Max-Age": "600"})
     if request.url.path != "/health":
         now = monotonic()
         if len(request_window) >= 2000:
@@ -84,17 +109,18 @@ async def boundary(request: Request, call_next):
         is_quote = request.url.path == "/bridge/v1/quote"
         key = ((request.client.host if request.client else "unknown"), is_quote)
         if key not in request_window and len(request_window) >= 2000:
-            return JSONResponse({"detail": "Request limit reached"}, status_code=429)
+            return JSONResponse({"detail": "Request limit reached"}, status_code=429, headers=cors)
         recent = request_window[key]
         while recent and recent[0] <= now - 60:
             recent.popleft()
         if len(recent) >= (900 if is_quote else 120):
-            return JSONResponse({"detail": "Request limit reached"}, status_code=429)
+            return JSONResponse({"detail": "Request limit reached"}, status_code=429, headers=cors)
         recent.append(now)
         raw_length = request.headers.get("Content-Length")
         if raw_length is not None and (not raw_length.isdecimal() or int(raw_length) > 2_000_000):
-            return JSONResponse({"detail": "Request body exceeds limit"}, status_code=413)
+            return JSONResponse({"detail": "Request body exceeds limit"}, status_code=413, headers=cors)
     response = await call_next(request)
+    response.headers.update(cors)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     return response
@@ -102,6 +128,13 @@ async def boundary(request: Request, call_next):
 
 async def operator(request: Request):
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() == "desktop":
+        if (local_browser(request) and request.headers.get("Origin") == HOSTED_DASHBOARD
+                and desktop_route(request.method, request.url.path) and len(token) == 43
+                and await asyncio.to_thread(request.app.state.store.desktop_link_valid,
+                                            sha256(token.encode()).hexdigest(), int(time()))):
+            return
+        raise HTTPException(401, "Desktop link expired. Connect Desktop MT5 again.")
     if local_browser(request) and not scheme and (digest := session_digest(request)):
         check_local_origin(request)
         if await asyncio.to_thread(request.app.state.store.browser_session_valid, digest, int(time())):
@@ -155,6 +188,30 @@ async def session():
     return {"signed_in": True}
 
 
+@app.post("/api/session/desktop-link", dependencies=[Depends(operator)])
+async def issue_desktop_link(request: Request):
+    digest = session_digest(request)
+    now = int(time())
+    if (not local_browser(request) or not digest or not
+            await asyncio.to_thread(request.app.state.store.browser_session_valid, digest, now)):
+        raise HTTPException(401, "Sign in on the desktop first")
+    check_local_origin(request)
+    token = token_urlsafe(32)
+    expires = now + DESKTOP_LINK_LIFETIME
+    await asyncio.to_thread(request.app.state.store.add_desktop_link, sha256(token.encode()).hexdigest(),
+                            digest, now, expires)
+    return {"token": token, "expires": expires}
+
+
+@app.delete("/api/session/desktop-link", dependencies=[Depends(operator)])
+async def revoke_desktop_link(request: Request):
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "desktop":
+        raise HTTPException(403, "Use the paired desktop connection")
+    await asyncio.to_thread(request.app.state.store.remove_desktop_link, sha256(token.encode()).hexdigest())
+    return {"disconnected": True}
+
+
 @app.post("/api/session/logout")
 async def sign_out(request: Request, response: Response):
     if not local_browser(request):
@@ -198,10 +255,15 @@ async def bridge_poll(request: Request):
         raise HTTPException(422, "Invalid Exness demo snapshot") from None
     if abs(snapshot.t - now) > 45:
         raise HTTPException(409, "Expired snapshot")
+    calendar = get_calendar(snapshot.calendar, now)
     row, valid = await asyncio.to_thread(request.app.state.store.ingest, nonce, snapshot, now,
-                                        request.app.state.allow_orders)
+                                        request.app.state.allow_orders, calendar)
     if not valid:
         raise HTTPException(409, "Replay or stale snapshot")
+    state = request.app.state
+    state.snapshot_version += 1
+    state.quote_event.set()
+    state.quote_event = asyncio.Event()
     command = "WAIT"
     if row:
         payload = json.loads(row["payload"])
@@ -248,8 +310,13 @@ async def quote_stream(request: Request):
     state = request.app.state
     async def updates():
         seen = -1
-        while not await request.is_disconnected():
+        snapshot_seen = -1
+        until = monotonic() + 60
+        while monotonic() < until and not await request.is_disconnected():
             wake = state.quote_event
+            if snapshot_seen != state.snapshot_version:
+                snapshot_seen = state.snapshot_version
+                yield f"event: snapshot\ndata: {snapshot_seen}\n\n"
             if seen != state.quote_version and state.quote:
                 seen = state.quote_version
                 if time() * 1000 - state.quote["received_ms"] <= 5000:
@@ -386,12 +453,47 @@ def close(ticket: str, request: Request):
 
 @app.post("/api/backtest", dependencies=api_auth)
 def backtest(job: BacktestRequest, request: Request):
-    now = int(time())
     store = request.app.state.store
+    result = run_backtest(store, job)
+    store.write("last_backtest", result)
+    return result
+
+
+def run_backtest(store, job):
+    now = int(time())
     with store.transaction() as db:
         if now - store.value(db, "last_backtest_start", 0) < 60:
             raise HTTPException(429, "Backtests are limited to one run per minute")
         store.put(db, "last_backtest_start", now)
-    result = simulate(job)
-    store.write("last_backtest", result)
+    return simulate(job)
+
+
+@app.get("/api/backtest/history", dependencies=api_auth)
+def backtest_history(request: Request):
+    store = request.app.state.store
+    archive = store.read("m15_archive", [])
+    job = mt5_history_job(store.read("snapshot"), archive, store.settings())
+    result = store.read("last_mt5_backtest")
+    return {"timeframe": "M15", "bars": len(archive), "start": job.start if job else None,
+            "end": job.end if job else None, "ready": job is not None,
+            "current": bool(job and result and result.get("history_key") == mt5_history_key(job)), "result": result}
+
+
+def mt5_history_key(job):
+    return [job.start, job.end, job.initial, job.risk_pct, len(job.candles[job.timeframe])]
+
+
+@app.post("/api/backtest/history", dependencies=api_auth)
+def run_backtest_history(request: Request):
+    store = request.app.state.store
+    job = mt5_history_job(store.read("snapshot"), store.read("m15_archive", []), store.settings())
+    if not job:
+        raise HTTPException(409, "MT5 needs more closed M15 candles and higher-timeframe history for a backtest")
+    key = mt5_history_key(job)
+    previous = store.read("last_mt5_backtest")
+    if previous and previous.get("history_key") == key:
+        return previous
+    result = run_backtest(store, job)
+    result["history_key"] = key
+    store.write("last_mt5_backtest", result)
     return result

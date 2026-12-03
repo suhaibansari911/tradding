@@ -1,16 +1,7 @@
 "use client";
 
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useState} from "react";
 import {desktopOrigin, hostedOrigin, pairingId} from "../../components/desktop-pairing";
-
-function allowed(path: string, method: string) {
-  if (method === "GET") return path === "dashboard";
-  if (method === "PUT") return path === "settings";
-  return method === "POST" && (
-    ["backtest", "control/start", "control/stop", "control/emergency-stop"].includes(path) ||
-    /^positions\/[0-9]{1,20}\/close$/.test(path)
-  );
-}
 
 export default function DesktopConnect() {
   const [verified, setVerified] = useState(false);
@@ -19,7 +10,6 @@ export default function DesktopConnect() {
   const [working, setWorking] = useState(false);
   const [token, setToken] = useState("");
   const [message, setMessage] = useState("Open this window from Connect Desktop MT5 on the hosted dashboard.");
-  const port = useRef<MessagePort | null>(null);
 
   useEffect(() => {
     const opener = window.opener;
@@ -42,7 +32,6 @@ export default function DesktopConnect() {
     return () => {
       active = false;
       window.removeEventListener("message", receive);
-      port.current?.close();
     };
   }, []);
 
@@ -64,28 +53,20 @@ export default function DesktopConnect() {
     }
   }
 
-  function approve() {
-    if (!verified || !signedIn || port.current || !window.opener) return;
-    const channel = new MessageChannel();
-    port.current = channel.port1;
-    channel.port1.onmessage = async ({data}) => {
-      if (!data || typeof data.id !== "string" || !pairingId.test(data.id) ||
-          typeof data.path !== "string" || !allowed(data.path, data.method)) return;
-      const body = data.body;
-      if (body != null && (typeof body !== "string" || body.length > 2_000_000 || data.method === "GET")) return;
-      try {
-        const response = await fetch("/engine/" + data.path, {
-          method: data.method, body, headers: {"Content-Type":"application/json"},
-          cache: "no-store", redirect: "error",
-        });
-        const payload = await response.json();
-        channel.port1.postMessage({id: data.id, status: response.status, body: payload});
-      } catch {
-        channel.port1.postMessage({id: data.id, status: 502, body: {detail: "The local trading engine is unavailable."}});
-      }
-    };
-    window.opener.postMessage({type: "desktop-connected", challenge: location.hash.slice(1)}, hostedOrigin, [channel.port2]);
-    setConnected(true);
+  async function approve() {
+    if (!verified || !signedIn || working || !window.opener) return;
+    setWorking(true);
+    try {
+      const response = await fetch("/engine/session/desktop-link", {method: "POST", cache: "no-store"});
+      if (!response.ok) throw new Error("Could not approve the desktop link. Check your local sign-in.");
+      const grant = await response.json();
+      window.opener.postMessage({type: "desktop-approved", challenge: location.hash.slice(1), token: grant.token}, hostedOrigin);
+      setConnected(true);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not pair the desktop.");
+    } finally {
+      setWorking(false);
+    }
   }
 
   return <main className="frame">
@@ -97,9 +78,8 @@ export default function DesktopConnect() {
           onChange={event => setToken(event.target.value)}/></label>
         <button className="primary" disabled={working}>Sign in locally</button>
       </form>}
-      {verified && signedIn && !connected && <button className="primary" onClick={approve}>Allow demo connection</button>}
-      {connected && <><p role="status">Connected. Keep this window open while using the hosted dashboard.</p>
-        <button onClick={() => window.close()}>Disconnect desktop</button></>}
+      {verified && signedIn && !connected && <button className="primary" onClick={approve} disabled={working}>Allow demo connection</button>}
+      {connected && <p role="status">Approved. You can close this window and finish connecting on the hosted dashboard.</p>}
       {message && <p className="notice" role="status">{message}</p>}
     </div>
   </main>;

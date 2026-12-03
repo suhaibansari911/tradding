@@ -319,6 +319,28 @@ def test_local_session_and_close_controls(monkeypatch, tmp_path):
         assert client.get("/api/dashboard", headers=headers).status_code == 401
 
 
+def test_desktop_link_survives_local_window_and_revokes(monkeypatch, tmp_path):
+    monkeypatch.setenv("GOLD_OPERATOR_TOKEN", TOKEN)
+    monkeypatch.setenv("GOLD_SQLITE_PATH", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setenv("GOLD_ENABLE_LOCAL_TEMP_AUTH", "true")
+    monkeypatch.delenv("GOLD_SUPABASE_URL", raising=False)
+    origin = "https://tradding-ashy.vercel.app"
+    with TestClient(app, client=("127.0.0.1", 52222)) as client:
+        response = client.post("/api/session", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert response.status_code == 200
+        stored = {"Cookie": f"gold_local_session={response.cookies['gold_local_session']}"}
+        approved = client.post("/api/session/desktop-link", headers=stored).json()
+        grant = {"Authorization": f"Desktop {approved['token']}", "Origin": origin}
+        preflight = client.options("/api/dashboard", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
+        assert preflight.status_code == 204
+        assert preflight.headers["access-control-allow-origin"] == origin
+        assert client.get("/api/dashboard", headers=grant).status_code == 200
+        assert client.get("/api/dashboard", headers={**grant, "Origin": "https://example.com"}).status_code == 401
+        assert client.post("/api/session", headers=grant).status_code == 401
+        assert client.delete("/api/session/desktop-link", headers=grant).status_code == 200
+        assert client.get("/api/dashboard", headers=grant).status_code == 401
+
+
 def test_reconnect_keeps_last_chart_and_balances(monkeypatch, tmp_path):
     monkeypatch.setenv("GOLD_OPERATOR_TOKEN", TOKEN)
     monkeypatch.setenv("GOLD_SQLITE_PATH", str(tmp_path / "test.sqlite3"))
