@@ -12,3 +12,6 @@ __pycache__/
 *.ex5
 .ruff_cache/
 data/
+
+.vercel
+.env*

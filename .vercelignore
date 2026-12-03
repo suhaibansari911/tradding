@@ -1,0 +1,10 @@
+.venv/
+node_modules/
+.next/
+data/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.sqlite3*
+*.ex5
+.vercel/
