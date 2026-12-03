@@ -5,6 +5,7 @@ import { Activity, ArrowDownToLine, ChartCandlestick, CircleStop, LogOut, Moon, 
 import { useCallback, useEffect, useState } from "react";
 import MarketChart, { type Candle, type ChartDeal, type ChartPosition } from "../components/chart";
 import SessionClock from "../components/session-clock";
+import {hostedOrigin, useDesktopPairing} from "../components/desktop-pairing";
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -46,11 +47,13 @@ class EngineError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-async function engine<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+async function fetchEngine<T>(path: string, token: string, init: RequestInit = {},
+  transport?: (path: string, init: RequestInit) => Promise<Response>): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   if (token) headers.set("Authorization", "Bearer " + token);
-  const response = await fetch("/engine/" + path, {...init, cache: "no-store", credentials: "same-origin", headers});
+  const response = transport ? await transport(path, init) :
+    await fetch("/engine/" + path, {...init, cache: "no-store", credentials: "same-origin", headers});
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new EngineError(response.status, typeof data.detail === "string" ? data.detail : "The request could not be completed.");
@@ -117,6 +120,8 @@ export default function Page() {
   const [localSession, setLocalSession] = useState(false);
   const [checkingSession, setCheckingSession] = useState(!auth);
   const [cloudSetupNeeded, setCloudSetupNeeded] = useState(false);
+  const [canPairDesktop, setCanPairDesktop] = useState(false);
+  const [hostedAccess, setHostedAccess] = useState(false);
   const [sessionProblem, setSessionProblem] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -130,6 +135,9 @@ export default function Page() {
   const [test, setTest] = useState<Backtest | null>(null);
   const [working, setWorking] = useState(false);
   const [closeRequest, setCloseRequest] = useState<{ticket: string; id: string} | null>(null);
+  const {connected: desktopConnected, connect, disconnect, request, status: desktopStatus} = useDesktopPairing();
+  const engine = useCallback(<T,>(path: string, key: string, init?: RequestInit) =>
+    fetchEngine<T>(path, key, init, desktopConnected ? request : undefined), [desktopConnected, request]);
 
   const refresh = useCallback(async (key: string, withSettings = false) => {
     try {
@@ -137,22 +145,36 @@ export default function Page() {
       setState(data);
       if (withSettings) setSettings(data.settings);
     } catch (error) {
-      if (!auth && error instanceof EngineError && error.status === 401) {
-        setLocalSession(false);
-        setState(null);
+      if (error instanceof EngineError && error.status === 401) {
+        if (desktopConnected) disconnect("The local session expired. Connect Desktop MT5 again.");
+        if (!auth || desktopConnected) {
+          setLocalSession(false);
+          setState(null);
+        }
       }
       setMessage(error instanceof Error ? error.message : "Backend unavailable.");
     }
-  }, []);
+  }, [engine, desktopConnected, disconnect]);
 
   useEffect(() => {
-    if (!token && !localSession) return;
+    if (!token && !localSession && !desktopConnected) return;
     void refresh(token, true);
     const interval = setInterval(() => {if (!document.hidden) void refresh(token);}, 2000);
     return () => clearInterval(interval);
-  }, [token, localSession, refresh]);
+  }, [token, localSession, desktopConnected, refresh]);
 
   useEffect(() => {
+    if (window.location.origin === hostedOrigin) {
+      setCanPairDesktop(true);
+      setCloudSetupNeeded(true);
+      const controller = new AbortController();
+      void fetch("/desktop-access", {cache: "no-store", signal: controller.signal}).then(response => {
+        if (response.ok) setHostedAccess(true);
+      }).catch(() => {}).finally(() => {
+        if (!controller.signal.aborted) setCheckingSession(false);
+      });
+      return () => controller.abort();
+    }
     if (!auth) {
       if (!["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname)) {
         setCloudSetupNeeded(true);
@@ -164,7 +186,7 @@ export default function Page() {
         try {
           for (let attempt = 0; attempt < 8 && !controller.signal.aborted; attempt++) {
             try {
-              await engine("session", "", {signal: controller.signal});
+              await fetchEngine("session", "", {signal: controller.signal});
               if (!controller.signal.aborted) setLocalSession(true);
               return;
             } catch (error) {
@@ -213,7 +235,12 @@ export default function Page() {
     setWorking(true);
     setMessage("");
     try {
-      if (auth) {
+      if (canPairDesktop) {
+        const response = await fetch("/desktop-access", {method: "POST", headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({token: password.trim()})});
+        if (!response.ok) throw new Error((await response.json()).detail);
+        setHostedAccess(true);
+      } else if (auth) {
         const {error} = await auth.auth.signInWithPassword({email, password});
         if (error) throw error;
       } else {
@@ -236,7 +263,10 @@ export default function Page() {
 
   async function signOut() {
     try {
-      if (auth) {
+      if (desktopConnected) {
+        disconnect();
+        setCloseRequest(null);
+      } else if (auth) {
         const {error} = await auth.auth.signOut();
         if (error) throw error;
       } else {
@@ -249,6 +279,17 @@ export default function Page() {
       setMessage("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Sign-out failed.");
+    }
+  }
+
+  async function signOutHosted() {
+    const response = await fetch("/desktop-access", {method: "DELETE", cache: "no-store"});
+    if (response.ok) {
+      disconnect();
+      setHostedAccess(false);
+      setState(null);
+      setSettings(null);
+      setMessage("");
     }
   }
 
@@ -284,26 +325,49 @@ export default function Page() {
   }
 
   const theme = light ? "frame light" : "frame";
+  const desktopConnect = canPairDesktop && hostedAccess && <div className="desktop-connect-control">
+    <button className="primary" type="button" onClick={() => {
+      setState(null);
+      setSettings(null);
+      setCloseRequest(null);
+      setMessage("");
+      connect();
+    }}>Connect Desktop MT5</button>
+    <p className="muted">Open this page on the same PC as MT5 and the Gold AI Trader local dashboard.</p>
+    {desktopStatus && <p role="status">{desktopStatus}</p>}
+  </div>;
   if (checkingSession) return <main className={theme}><div className="signin" role="status">Checking dashboard session…</div></main>;
-  if (cloudSetupNeeded) return <main className={theme}>
+  if (canPairDesktop && !hostedAccess) return <main className={theme}><div className="signin">
+    <div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
+    <h1>Operator sign-in</h1>
+    <form onSubmit={signIn}>
+      <label>Hosted operator token<input type="password" value={password} onChange={e => setPassword(e.target.value)}
+        autoComplete="off" required/></label>
+      <button type="submit" className="primary" disabled={working}>Sign in</button>
+    </form>
+    {message && <p role="alert" className="notice">{message}</p>}
+  </div></main>;
+  if (cloudSetupNeeded && !desktopConnected) return <main className={theme}>
     <div className="cloud-setup">
       <div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
       <h1>Market overview</h1>
-      <div className="notice" role="status">Cloud sign-in setup is pending. MT5 charts and trading will be available after sign-in and the trading engine are configured.</div>
+      {desktopConnect}
+      {hostedAccess && <button onClick={() => void signOutHosted().catch(() => setMessage("Could not sign out."))}>Sign out</button>}
+      {message && <p role="alert" className="notice">{message}</p>}
       <Card title="Session schedule"><SessionClock/></Card>
     </div>
   </main>;
   if (sessionProblem) return <main className={theme}><div className="signin">
     <h1>Dashboard reconnecting</h1><p className="muted">The local service could not check your saved session.</p>
     <button onClick={() => location.reload()}>Retry connection</button></div></main>;
-  if (!token && !localSession) return <main className={theme}><div className="signin"><div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
+  if (!token && !localSession && !desktopConnected) return <main className={theme}><div className="signin"><div className="brand"><ChartCandlestick size={22}/> Gold AI Trader</div>
     <h1>Operator sign-in</h1><p className="muted">Exness MT5 demo workspace</p>
     <form onSubmit={signIn}>
       {auth && <label>Email<input type="email" autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} required /></label>}
       <label>{auth ? "Password" : "Local operator token"}<input type="password" autoComplete={auth ? "current-password" : "off"} value={password}
         onChange={e => setPassword(e.target.value)} required /></label>
       <button className="primary" type="submit" disabled={working}>Sign in</button>
-    </form>{message && <p role="alert" className="notice">{message}</p>}<SessionClock collapsed/></div></main>;
+    </form>{desktopConnect}{message && <p role="alert" className="notice">{message}</p>}<SessionClock collapsed/></div></main>;
 
   const account = state?.account;
   const p = state?.performance;
@@ -366,7 +430,7 @@ export default function Page() {
     <header className="top"><div className="brand"><ChartCandlestick size={21} /> Gold AI Trader</div>
       <div className="top-tools"><span className="connection"><i className={state?.connected ? "online" : ""}/>{status}</span>
       <button className="icon" aria-label={light ? "Dark theme" : "Light theme"} onClick={() => setLight(!light)}>{light ? <Moon size={18}/> : <Sun size={18}/>}</button>
-      <button className="icon" aria-label="Sign out" onClick={() => void signOut()}><LogOut size={18}/></button></div></header>
+      <button className="icon" aria-label={desktopConnected ? "Disconnect desktop" : "Sign out"} onClick={() => void signOut()}><LogOut size={18}/></button></div></header>
     <div className="shell">
       <aside><nav aria-label="Workspace">{pages.map(page => <button key={page} aria-current={page === view ? "page" : undefined}
         onClick={() => changePage(page)}>{page}</button>)}</nav></aside>
@@ -377,6 +441,7 @@ export default function Page() {
             <button disabled={working || !state} onClick={() => void action("control/stop", state?.engine === "emergency" ? "Emergency reset. The bot is stopped." : "Demo entries stopped.")}>{state?.engine === "emergency" ? "Reset emergency stop" : "Stop bot"}</button>
             <button className="danger" disabled={working || !state} onClick={() => void action("control/emergency-stop", "Emergency stop engaged.")}><CircleStop size={15}/>Emergency stop</button></div></div>
         {message && <div className="notice" role="status">{message}</div>}
+        {desktopConnected && <p className="muted">Desktop paired · This PC’s Exness demo MT5</p>}
         {state?.feed?.last_sync && feedStatus !== "live" && <div className="notice" role="status">
           {status}. Chart and balances show the last broker snapshot from {at(state.feed.last_sync)}.
         </div>}
