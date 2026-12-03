@@ -4,13 +4,21 @@ Next.js uses a same-origin rewrite to the secured FastAPI operator endpoints. Th
 
 Supabase Auth can replace the local operator token. Configure a Supabase URL, publishable key and an authorized owner UUID on the backend. Configure the public Supabase URL and publishable key on the frontend. The service validates the bearer token with Supabase before reading private data. The SQL migration under `database/migrations` defines owner-scoped PostgreSQL tables and row-level read policies. The demo worker currently uses SQLite for its runtime queue and configuration. Productive writes to Supabase PostgreSQL and tenant isolation integration tests remain pending.
 
-## OCI and Vercel
+## Vercel Services
+
+Import the repository root into one Vercel project. The root `vercel.json` defines a public Next.js frontend and an internal FastAPI gateway. The browser uses the existing same-origin `/engine/*` routes. A Next.js route handler uses Vercel's runtime `BACKEND_URL` binding and maps those requests to the gateway's `/api/*` routes. Vercel injects `BACKEND_URL` automatically.
+
+Set `GOLD_ENGINE_ORIGIN` in Vercel to the HTTPS origin of the persistent trading engine. The gateway forwards operator requests and their bearer tokens to that engine, where authorization and trading controls are enforced. Configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` on Vercel. Configure `GOLD_SUPABASE_URL`, `GOLD_SUPABASE_PUBLISHABLE_KEY` and `GOLD_OWNER_USER_ID` on the engine host. MT5 and its signed bridge connect directly to that host. Run the SQLite queue, strategy worker, and broker integration on the persistent host. The Vercel FastAPI service runs the stateless gateway.
+
+Run `vercel dev --local` from the repository root to exercise the Vercel binding locally. The Windows launcher continues to run the dashboard against the local loopback engine with local operator sign-in.
+
+## Persistent engine on OCI
 
 1. In an OCI Always Free tenancy, verify home-region capacity for an AMD E2.1.Micro instance. Choose an image MetaQuotes' Wine setup supports. Keep wallet, broker and cloud credentials in their own approved stores. Recheck instance cost before provisioning.
 2. Validate MT5 on the x86 host using [MetaQuotes' Linux installation guide](https://www.metatrader5.com/en/terminal/help/start_advanced/install_linux). Sign into a USD Exness demo account and benchmark memory before running the backend beside it. A separate Arm host can run the compatible Python service if allocation and capacity permit.
 3. Populate the backend environment using `.env.example`. Provide a backend DNS hostname in `GOLD_DOMAIN`. Run `docker compose up -d --build` on the backend host. The included Caddy proxy terminates TLS. Allow inbound TCP 80/443 and restrict SSH to the operator's source addresses. Keep the database port, MT5 and port 8870 private.
 4. Apply the Supabase migration through the SQL editor of a test project. Configure Auth and test signed-in access with the intended account before changing deployment settings. Keep execution disabled until demo testing and recovery checks pass.
-5. In the intended Vercel account, deploy **frontend** as the project root. Set `GOLD_BACKEND_ORIGIN` to the backend's HTTPS URL. Use the Vercel hobby plan only where eligible. The frontend URL can use the Vercel subdomain.
+5. Configure the persistent engine's HTTPS origin in the Vercel Services project as described above. The frontend can use the Vercel subdomain.
 6. Configure the MQL5 bridge on the terminal host. Validate its signed request and response, then complete a controlled demo round trip and the requested 48-hour market-hours stability run.
 
 Restarts are configured for the backend and HTTPS proxy. To own reliable MT5 restarts on an OCI desktop, validate the graphical session, Wine prefix, authenticated terminal startup and chart restoration on the actual host before enabling an operating-system service.
