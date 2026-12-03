@@ -153,7 +153,7 @@ def demo_test_buy(snapshot, config, now):
     reference = snapshot.ask + max(spread, 0.15) + config.slippage_ticks * contract.tick
     stop_distance = (budget - cost * volume) / (volume * contract.tick_loss) * contract.tick
     sl = round_tick(reference - stop_distance, contract.tick, up=True)
-    take_distance = (10 + cost * volume) / (volume * contract.tick_profit) * contract.tick
+    take_distance = (config.profit_target + cost * volume) / (volume * contract.tick_profit) * contract.tick
     tp = round_tick(snapshot.ask + take_distance, contract.tick, up=True)
     if sl <= 0 or sl >= snapshot.bid - contract.stop_distance or tp <= snapshot.ask + contract.stop_distance:
         return None

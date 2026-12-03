@@ -204,7 +204,7 @@ string LocalCalendar()
       return "";
    ulong size = FileSize(file);
    uchar bytes[];
-   bool read = size > 0 && size <= 32_000 && FileReadArray(file, bytes, 0, (int)size) == (uint)size;
+   bool read = size > 0 && size <= 32000 && FileReadArray(file, bytes, 0, (int)size) == (uint)size;
    FileClose(file);
    return read ? CharArrayToString(bytes, 0, WHOLE_ARRAY, CP_UTF8) : "";
 }
@@ -517,7 +517,7 @@ void ReadLocalReply()
       pendingNonce = "";
 }
 
-bool PublishLocal(const string message, const string destination = LocalRequest)
+bool PublishLocal(const string message, const string destination)
 {
    string temporary = StringFormat("%s-%I64d.tmp", destination, ChartID());
    int file = FileOpen(temporary, FILE_WRITE | FILE_BIN | FILE_COMMON);
@@ -587,7 +587,7 @@ void OnTimer()
       return;
    if(LocalFileTransport)
    {
-      if(PublishLocal(stamp + "\n" + nonce + "\n" + signed + "\n" + body))
+      if(PublishLocal(stamp + "\n" + nonce + "\n" + signed + "\n" + body, LocalRequest))
       {
          pendingNonce = nonce;
          if(archiveOffered != 0)

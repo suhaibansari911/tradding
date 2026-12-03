@@ -6,6 +6,7 @@ import {
 } from "lightweight-charts";
 import { useEffect, useMemo, useRef } from "react";
 import {day, sessionWindows} from "./market-sessions";
+import {SessionBands} from "./session-bands";
 
 export type Candle = {t: number; o: number; h: number; l: number; c: number};
 export type ChartPosition = {
@@ -26,6 +27,7 @@ export default function MarketChart({candles, forming, positions, deals, light, 
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const bandsRef = useRef<SessionBands | null>(null);
   const linesRef = useRef(new Map<string, {price: number; title: string; line: IPriceLine}>());
   const markerKey = useRef("");
   const lastClosed = useRef<number | null>(null);
@@ -59,6 +61,8 @@ export default function MarketChart({candles, forming, positions, deals, light, 
       borderVisible: false, wickUpColor: "#5ab99b", wickDownColor: "#d9716c",
       priceFormat: {type: "price", precision: 3, minMove: 0.001}});
     markersRef.current = createSeriesMarkers(seriesRef.current);
+    bandsRef.current = new SessionBands(chart, light);
+    seriesRef.current.getPane().attachPrimitive(bandsRef.current);
     linesRef.current.clear();
     markerKey.current = "";
     lastClosed.current = null;
@@ -67,6 +71,7 @@ export default function MarketChart({candles, forming, positions, deals, light, 
       chartRef.current = null;
       seriesRef.current = null;
       markersRef.current = null;
+      bandsRef.current = null;
       chart.remove();
     };
   }, [light, timeframe]);
@@ -86,6 +91,11 @@ export default function MarketChart({candles, forming, positions, deals, light, 
       else if (visible) chartRef.current?.timeScale().setVisibleRange(visible);
     } else if (active) {
       series.update(point(active));
+    }
+    if (closed !== lastClosed.current || (active?.t ?? null) !== lastForming.current) {
+      const times = candles.map(bar => bar.t);
+      if (active) times.push(active.t);
+      bandsRef.current?.setCandles(times, duration[timeframe] || 900);
     }
     lastClosed.current = closed;
     lastForming.current = active?.t ?? null;

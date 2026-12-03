@@ -31,10 +31,12 @@ def main():
     if args.allow_companion and not snapshot.hedging:
         raise SystemExit("The broker has not confirmed that the demo account supports separate hedged positions.")
     now = int(time())
-    order = demo_test_buy(snapshot, store.settings(), now)
+    config = store.settings()
+    order = demo_test_buy(snapshot, config, now)
     if not order:
         raise SystemExit("Demo test blocked by quote freshness, exposure, session, margin, spread or risk.")
-    data = {**asdict(order), "resume_after_fill": args.resume_after_fill, "allow_companion": args.allow_companion}
+    data = {**asdict(order), "profit_target": config.profit_target, "loss_cap": config.loss_cap,
+            "resume_after_fill": args.resume_after_fill, "allow_companion": args.allow_companion}
     order_id = store.queue("BUY", f"dashboard-test:{args.request_id}", data, now, demo_test=True)
     if not order_id:
         raise SystemExit("Demo test blocked: stop the bot and resolve any outstanding command.")

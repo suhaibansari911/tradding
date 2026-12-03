@@ -116,7 +116,7 @@ class Store:
             return None
         payload = json.loads(row["payload"])
         if payload.get("demo_test") is True:
-            return 10, payload["budget"]
+            return payload.get("profit_target", 10), payload["budget"]
         if "profit_target" in payload and "loss_cap" in payload:
             return payload["profit_target"], payload["loss_cap"]
         return None
@@ -208,6 +208,10 @@ class Store:
                 return None, True
             if demo_test:
                 settings = Settings.model_validate(self.value(db, "settings") or {})
+                settings = settings.model_copy(update={
+                    "profit_target": payload.get("profit_target", 10),
+                    "loss_cap": min(settings.loss_cap, payload.get("loss_cap", 5)),
+                })
                 order = demo_test_buy(snapshot, settings, now)
                 if not order or action != "BUY" or (payload.get("allow_companion") and not snapshot.hedging):
                     db.execute("update commands set state='cancelled', updated=? where id=?", (now, row["id"]))

@@ -31,11 +31,12 @@ export default function SessionClock({collapsed = false}: {collapsed?: boolean})
   return <section className="session-clock" aria-label="Market sessions and overlaps">
     <div className="session-clock-heading"><strong>Market sessions</strong><span className="muted">Pakistan time · PKT</span></div>
     <ul className="session-grid">
-      {schedule.map(({name, windows}) => {
+      {schedule.map(({name, color, windows}) => {
         const next = windows.find(window => window.end > now);
         const open = next !== undefined && next.start <= now;
-        return <li key={name}><div><strong>{name}</strong><span className={open ? "gain" : "muted"}>{open ? "Open" : "Closed"}</span></div>
-          {next && <small>{open ? "Closes" : "Opens"} {time(open ? next.end : next.start)}</small>}
+        return <li key={name}><div><strong className="session-name"><i aria-hidden="true" style={{background:color}}/>{name}</strong>
+          <span className={open ? "gain" : "muted"}>{open ? "Open" : "Closed"}</span></div>
+          {next && <><small>Opens {time(next.start)}</small><small>Closes {time(next.end)}</small></>}
         </li>;
       })}
     </ul>

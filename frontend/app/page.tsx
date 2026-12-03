@@ -29,6 +29,7 @@ type State = {
   performance: {today: number; realized: number; realized_profit: number; realized_loss: number; count: number; wins: number; losses: number; average_win: number | null;
     average_loss: number | null; profit_factor: number | null; drawdown_pct: number | null};
   calendar: {valid_until: number; events: {t: number; title: string; source: string}[]} | null;
+  market_context: {active: string[]} | null;
   usage: {calls: number; input_tokens: number; output_tokens: number; estimated_usd: number};
   deals: Deal[]; events: EventRow[];
   commands: {id: string; state: string; broker_code: number | null}[];
@@ -480,6 +481,10 @@ export default function Page() {
               state && !state.trade_ready ? "Waiting for the MT5 demo execution bridge." :
               state?.engine === "stopped" ? "MT5 demo is ready. Select Start bot to enable entries." :
               state?.decision || "Waiting for the next closed candle."}</p>
+            {state?.engine === "running" && state.settings.require_overlap && state.market_context &&
+              state.market_context.active.length < 2 && <p className="muted">Waiting for overlapping market sessions.</p>}
+            {state?.engine === "running" && state.settings.require_news && !state.calendar &&
+              <p className="muted">Verified economic calendar is unavailable. New entries are blocked.</p>}
             {state && <p className="muted">{Number(state.settings.fixed_lot) > 0 ?
               `${state.settings.fixed_lot} fixed lot` : "Dynamic lots"} · Net target {usd(Number(state.settings.profit_target))} · Stop cap {usd(Number(state.settings.loss_cap))}</p>}</Card>
           {view === "Overview" && <Card title="Trade preset">

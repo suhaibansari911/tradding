@@ -53,6 +53,8 @@ h3 { font-size:1.1rem; font-weight:650; }
 .session-grid { grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); }
 .session-grid li { display:grid; gap:3px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; }
 .session-grid small { color:var(--muted); }
+.session-name { display:inline-flex; align-items:center; gap:6px; }
+.session-name i { width:9px; height:9px; border-radius:2px; }
 .session-overlaps summary { cursor:pointer; min-height:44px; padding:10px 0; font-weight:650; }
 .session-overlaps li { display:flex; flex-wrap:wrap; gap:3px 12px; padding-bottom:6px; border-bottom:1px solid var(--border); }
 .session-overlaps li strong { min-width:145px; }

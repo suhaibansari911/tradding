@@ -3,10 +3,10 @@ export const day = 24 * hour;
 
 // Match the regional session hours used by backend/app/market_context.py.
 export const markets = [
-  {name: "Sydney", zone: "Australia/Sydney", open: 8, close: 17},
-  {name: "Tokyo", zone: "Asia/Tokyo", open: 9, close: 18},
-  {name: "London", zone: "Europe/London", open: 8, close: 17},
-  {name: "New York", zone: "America/New_York", open: 8, close: 17},
+  {name: "Sydney", zone: "Australia/Sydney", open: 8, close: 17, color: "#51b9e8"},
+  {name: "Tokyo", zone: "Asia/Tokyo", open: 9, close: 18, color: "#b68cf2"},
+  {name: "London", zone: "Europe/London", open: 8, close: 17, color: "#e5ab46"},
+  {name: "New York", zone: "America/New_York", open: 8, close: 17, color: "#58c2a1"},
 ] as const;
 type Market = typeof markets[number]["name"];
 type Window = {start: number; end: number};
@@ -34,7 +34,7 @@ export function sessionWindows(from: number, to: number) {
       const end = localHourToUtc(date, market.close, marketClocks[index]);
       if (start < to && end > from) windows.push({start, end});
     }
-    return {name: market.name, windows};
+    return {name: market.name, color: market.color, windows};
   });
 }
 

@@ -56,7 +56,7 @@ string CalendarSnapshot(const datetime now)
                              Metric(values[i].GetForecastValue(), values[i].HasForecastValue()),
                              Metric(values[i].GetPreviousValue(), values[i].HasPreviousValue()));
       included++;
-      if(included > 160 || StringLen(result) > 25_000)
+      if(included > 160 || StringLen(result) > 25000)
          return "";
    }
    if(IsStopped())
@@ -77,7 +77,7 @@ void OnStart()
       {
          uchar bytes[];
          int size = StringToCharArray(json, bytes, 0, WHOLE_ARRAY, CP_UTF8) - 1;
-         if(size > 0 && size <= 32_000)
+         if(size > 0 && size <= 32000)
          {
             int file = FileOpen("GoldAI-local.calendar.tmp", FILE_WRITE | FILE_BIN | FILE_COMMON);
             if(file != INVALID_HANDLE)
