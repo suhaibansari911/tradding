@@ -60,11 +60,30 @@ def test_mt5_history_backtest_follows_the_configured_timeframe():
     assert len(job.candles["M1"]) == 400
     assert job.start >= archive[199]["t"] + 60
 
+    m5_archive = [bar.model_dump(mode="json") for bar in candles(300, 400)]
+    default = mt5_history_job(frames, m5_archive, settings())
+    assert default.timeframe == "M5" and set(default.candles) == {"M5", "M15", "H1"}
+    assert len(default.candles["M5"]) == 400
+
     m15_archive = [bar.model_dump(mode="json") for bar in candles(900, 400)]
     higher = mt5_history_job(frames, m15_archive, settings(timeframe="M15"))
     assert higher.timeframe == "M15" and set(higher.candles) == {"M15", "H1", "H4"}
 
     assert mt5_history_job(frames, archive[:100], settings(timeframe="M1")) is None
+
+
+def test_every_backtestable_timeframe_keeps_its_own_growing_archive(tmp_path):
+    store = Store(tmp_path / "test.sqlite3")
+    first = snapshot(candles={"M15": candles(900, 10)},
+                     history_m15=candles(900, 40), history_m5=candles(300, 40), history_m1=candles(60, 40))
+    assert store.ingest("archive-nonce-1", first, NOW, False)[1]
+    assert [len(store.read(f"{tf}_archive", [])) for tf in ("m15", "m5", "m1")] == [40, 40, 40]
+
+    later = snapshot(now=NOW + 1, candles={"M15": candles(900, 10)},
+                     history_m5=candles(300, 40, now=NOW - 20 * 300))
+    assert store.ingest("archive-nonce-2", later, NOW + 1, False)[1]
+    assert len(store.read("m5_archive", [])) == 60
+    assert store.read("snapshot").keys().isdisjoint({"history_m15", "history_m5", "history_m1"})
 
 
 def test_indicator_calculations_and_warm_up():
@@ -251,7 +270,7 @@ def test_emergency_latch_and_forming_candle_are_independent(monkeypatch, tmp_pat
     auth = {"Authorization": f"Bearer {TOKEN}"}
     now = int(time())
     bar = Candle(t=now - 10, o=2700, h=2702, l=2699, c=2701)
-    broker = snapshot(now, forming={"M1": bar})
+    broker = snapshot(now, forming={"M5": bar})
     nonce = "local-relay-forming"
     body = broker.model_dump_json().encode()
     headers = {"X-Gold-Time": str(now), "X-Gold-Nonce": nonce,
@@ -399,7 +418,7 @@ def test_reconnect_keeps_last_chart_and_balances(monkeypatch, tmp_path):
     (tmp_path / "mt5-recovery.json").write_text(f'{{"state":"starting","updated":{now}}}', encoding="utf-8")
     prior_bar = Candle(t=old - 15, o=2700, h=2702, l=2699, c=2701)
     with TestClient(app) as client:
-        app.state.store.ingest("cached-native-feed", snapshot(old, forming={"M1": prior_bar}), old, False)
+        app.state.store.ingest("cached-native-feed", snapshot(old, forming={"M5": prior_bar}), old, False)
         response = client.get("/api/dashboard", headers={"Authorization": f"Bearer {TOKEN}"}).json()
         assert response["feed"]["status"] == "reconnecting"
         assert response["feed"]["last_sync"] == old

@@ -9,8 +9,8 @@ from .market_context import overlap_guard
 from .models import Settings
 from .risk import demo_test_buy, market_guard
 
-# M15 feeds the 10-second session profile, so it stays small. M1 only feeds operator-run backtests.
-ARCHIVE_BARS = {"M1": 10000, "M15": 2400}
+# M15 feeds the 10-second session profile, so it stays small. M1 and M5 only feed operator-run backtests.
+ARCHIVE_BARS = {"M1": 10000, "M5": 6000, "M15": 2400}
 
 SCHEMA = """
 create table if not exists state (key text primary key, value text not null);
@@ -191,8 +191,10 @@ class Store:
             prior = self.value(db, "snapshot")
             if prior and snapshot.t < prior["t"]:
                 return None, False
-            self.put(db, "snapshot", snapshot.model_dump(mode="json", exclude={"history_m15", "history_m1"}))
+            self.put(db, "snapshot",
+                     snapshot.model_dump(mode="json", exclude={"history_m15", "history_m5", "history_m1"}))
             self._archive(db, snapshot, "M15", snapshot.history_m15)
+            self._archive(db, snapshot, "M5", snapshot.history_m5)
             self._archive(db, snapshot, "M1", snapshot.history_m1)
             self.put(db, "heartbeat", now)
             self.put(db, "equity_peak", max(snapshot.equity, self.value(db, "equity_peak", 0)))

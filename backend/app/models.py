@@ -108,6 +108,7 @@ class Snapshot(StrictModel):
     ack: Acknowledgement | None = None
     calendar: Calendar | None = None
     history_m15: Annotated[list[Candle], Field(max_length=950)] = Field(default_factory=list)
+    history_m5: Annotated[list[Candle], Field(max_length=950)] = Field(default_factory=list)
     history_m1: Annotated[list[Candle], Field(max_length=950)] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -124,7 +125,7 @@ class Snapshot(StrictModel):
             closed = self.candles.get(timeframe)
             if bar and (bar.t > self.t + 2 or (closed and bar.t <= closed[-1].t)):
                 raise ValueError("Invalid forming candle")
-        for period, history in ((900, self.history_m15), (60, self.history_m1)):
+        for period, history in ((900, self.history_m15), (300, self.history_m5), (60, self.history_m1)):
             if any(bar.t + period > self.t + 2 for bar in history) or any(
                 a.t >= b.t for a, b in itertools.pairwise(history)
             ):
@@ -149,7 +150,7 @@ class LiveQuote(StrictModel):
 
 
 class Settings(StrictModel):
-    timeframe: Timeframe = "M1"
+    timeframe: Timeframe = "M5"
     initial_capital: Positive = 100
     profit_target: Positive = 10
     loss_cap: Positive = 5

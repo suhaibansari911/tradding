@@ -22,6 +22,9 @@ ulong lastLocalPulse = 0;
 datetime lastArchive = 0;
 datetime archiveOffered = 0;
 int archiveTurn = 0;
+// One archive per cycle, rotating: every timeframe the operator can backtest keeps growing.
+const ENUM_TIMEFRAMES ArchivePeriods[3] = {PERIOD_M15, PERIOD_M5, PERIOD_M1};
+const string ArchiveFields[3] = {"history_m15", "history_m5", "history_m1"};
 const int CalendarFullRefreshSeconds = 60;
 const int CalendarRetrySeconds = 5;
 string calendarCache = "";
@@ -454,11 +457,10 @@ string Snapshot(const datetime now)
       if(now - lastArchive >= 120 && StringLen(data) < 105000)
       {
          // One archive per cycle keeps the payload inside the relay limit.
-         bool sendM1 = (archiveTurn == 0);
-         string archive = Bars(sendM1 ? PERIOD_M1 : PERIOD_M15, shift, 600);
+         string archive = Bars(ArchivePeriods[archiveTurn], shift, 600);
          if(StringLen(archive) > 2 && StringLen(data) + StringLen(archive) < 150000)
          {
-            data += sendM1 ? ",\"history_m1\":" + archive : ",\"history_m15\":" + archive;
+            data += ",\"" + ArchiveFields[archiveTurn] + "\":" + archive;
             archiveOffered = now;
          }
       }
@@ -669,7 +671,7 @@ void OnTimer()
          if(archiveOffered != 0)
          {
             lastArchive = archiveOffered;
-            archiveTurn = 1 - archiveTurn;
+            archiveTurn = (archiveTurn + 1) % 3;
          }
       }
       return;

@@ -499,7 +499,7 @@ export default function Page() {
 
   const account = state?.account;
   const liveTick = quote && quote.symbol === account?.symbol && Date.now() - quote.received_ms < 5000 ? quote : null;
-  const chartTimeframe = String(state?.settings.timeframe || "M1");
+  const chartTimeframe = String(state?.settings.timeframe || "M5");
   const period = PERIOD_SECONDS[chartTimeframe] ?? 60;
   const forming = liveTick?.forming[chartTimeframe] || state?.forming_candle || null;
   const closesIn = forming ? Math.max(0, forming.t + period - Math.floor(clock / 1000)) : null;
