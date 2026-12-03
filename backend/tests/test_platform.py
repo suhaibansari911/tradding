@@ -134,6 +134,21 @@ def test_daily_loss_and_news_unavailable():
     assert "calendar" in market_guard(snapshot(), Settings(), None, 100, NOW)
 
 
+def test_queued_strategy_entry_rechecks_calendar_and_records_skip(tmp_path):
+    store = Store(tmp_path / "platform.sqlite3")
+    store.set_mode("running", NOW)
+    rows = candles(count=2)
+    signal = rows[-1].t
+    state = snapshot(candles={"M15": rows})
+    queued = store.queue("BUY", f"XAUUSD:M15:{signal}", {"signal_time": signal}, NOW)
+    assert queued
+    assert store.ingest("verify-calendar-before-entry", state, NOW, True) == (None, True)
+    assert store.commands()[0]["state"] == "cancelled"
+    history = store.read("entry_decisions")
+    assert history[0]["outcome"] == "Skipped"
+    assert "calendar" in history[0]["reason"]
+
+
 def test_real_account_and_incomplete_candles_rejected():
     with pytest.raises(ValidationError):
         snapshot(mode="live")
