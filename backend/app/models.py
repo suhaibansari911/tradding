@@ -25,6 +25,7 @@ class Candle(StrictModel):
     h: Positive
     l: Positive
     c: Positive
+    v: Annotated[int, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
     def limits(self):

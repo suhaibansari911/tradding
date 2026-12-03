@@ -23,6 +23,7 @@ from .notifications import run as notify
 from .risk import day_start
 from .security import authenticated, signature
 from .store import Store
+from .strategy import STRATEGY_REVISION
 from .worker import get_calendar, run
 
 
@@ -369,7 +370,8 @@ def dashboard(request: Request):
                             and now - snapshot["t"] <= 10 and now - snapshot["tick_time"] <= 15),
         "engine": store.read("mode"), "execution_enabled": request.app.state.allow_orders,
         "account": account, "candles": candle_rows, "forming_candle": forming, "settings": settings.model_dump(),
-        "analysis": store.read("analysis"), "decision": store.read("decision"),
+        "analysis": store.read("analysis"), "analysis_preview": store.read("analysis_preview"),
+        "decision": store.read("decision"),
         "advisory": store.read("last_advisory"), "usage": store.usage(month_start(now)),
         "deals": deals, "commands": store.commands(), "events": store.audit(),
         "calendar": get_calendar(snapshot.get("calendar") if snapshot else None, now),
@@ -480,7 +482,9 @@ def backtest_history(request: Request):
 
 
 def mt5_history_key(job):
-    return [job.start, job.end, job.initial, job.risk_pct, len(job.candles[job.timeframe])]
+    bar_count = len(job.candles[job.timeframe])
+    volume_count = sum(bar.v is not None for bar in job.candles[job.timeframe])
+    return [STRATEGY_REVISION, job.start, job.end, job.initial, job.risk_pct, bar_count, volume_count]
 
 
 @app.post("/api/backtest/history", dependencies=api_auth)

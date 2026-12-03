@@ -11,7 +11,7 @@ from .advisory import advisory
 from .market_context import make_context, overlap_guard
 from .models import Calendar, Snapshot
 from .risk import market_guard, net_position, size_order
-from .strategy import analyze
+from .strategy import STRATEGY_REVISION, Analysis, analyze
 
 logger = logging.getLogger(__name__)
 
@@ -64,13 +64,31 @@ def update(store, allow_orders, now):
         store.write("decision", "Waiting for a fresh broker tick")
         return
     bar_id = f"{config.timeframe}:{bars[-1].t}"
+    preview = store.read("analysis_preview") or {}
+    forming = snapshot.forming.get(config.timeframe)
+    if forming and forming.t > bars[-1].t:
+        if preview.get("candle_t") != forming.t or now - preview.get("evaluated_at", 0) >= 5:
+            recent = {**snapshot.candles, config.timeframe: [*bars, forming]}
+            visible = analyze(recent, config.timeframe)
+            store.write("analysis_preview", {**asdict(visible), "candle_t": forming.t, "evaluated_at": now})
+    elif preview:
+        store.write("analysis_preview", None)
+    closed = store.read("analysis") or {}
+    if closed.get("candle_t") != bars[-1].t or closed.get("timeframe") != config.timeframe or (
+        closed.get("strategy_revision") != STRATEGY_REVISION or
+        (closed.get("indicators") or {}).get("tick_volume") != bars[-1].v
+    ):
+        study = analyze(snapshot.candles, config.timeframe)
+        closed = {**asdict(study), "candle_t": bars[-1].t, "evaluated_at": now,
+                  "timeframe": config.timeframe, "strategy_revision": STRATEGY_REVISION}
+        store.write("analysis", closed)
     if store.read("evaluated") == bar_id:
         return
-    study = analyze(snapshot.candles, config.timeframe)
-    store.write("analysis", asdict(study))
     if not allow_orders or mode != "running":
         store.write("decision", "Demo automation is stopped")
         return
+    study = Analysis(closed["side"], closed["score"], closed["reasons"], closed["indicators"],
+                     closed["patterns"], closed["confirmations"])
     store.write("evaluated", bar_id)
     if study.side == "WAIT":
         store.write("decision", "Technical criteria did not qualify")

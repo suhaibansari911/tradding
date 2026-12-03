@@ -176,10 +176,10 @@ string Bars(const ENUM_TIMEFRAMES tf, const long serverShift, const int countReq
    {
       if(i > 0)
          output += ",";
-      output += StringFormat("{\"t\":%I64d,\"o\":%s,\"h\":%s,\"l\":%s,\"c\":%s}",
+      output += StringFormat("{\"t\":%I64d,\"o\":%s,\"h\":%s,\"l\":%s,\"c\":%s,\"v\":%I64d}",
                              (long)bars[i].time - serverShift, Number(bars[i].open, _Digits),
                              Number(bars[i].high, _Digits), Number(bars[i].low, _Digits),
-                             Number(bars[i].close, _Digits));
+                             Number(bars[i].close, _Digits), bars[i].tick_volume);
    }
    return output + "]";
 }
@@ -192,9 +192,9 @@ string CurrentBar(const ENUM_TIMEFRAMES tf, const long serverShift, const dateti
    long opened = (long)bars[0].time - serverShift;
    if(opened + PeriodSeconds(tf) <= (long)now || opened > (long)now + 2)
       return "null";
-   return StringFormat("{\"t\":%I64d,\"o\":%s,\"h\":%s,\"l\":%s,\"c\":%s}", opened,
+   return StringFormat("{\"t\":%I64d,\"o\":%s,\"h\":%s,\"l\":%s,\"c\":%s,\"v\":%I64d}", opened,
                        Number(bars[0].open, _Digits), Number(bars[0].high, _Digits),
-                       Number(bars[0].low, _Digits), Number(bars[0].close, _Digits));
+                       Number(bars[0].low, _Digits), Number(bars[0].close, _Digits), bars[0].tick_volume);
 }
 
 string LocalCalendar()

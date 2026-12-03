@@ -35,7 +35,7 @@ def read_snapshot():
         rows = mt5.copy_rates_from_pos(symbol.name, getattr(mt5, f"TIMEFRAME_{period}"), 1, 220)
         candles[period] = [] if rows is None else [
             {"t": int(row["time"]), "o": float(row["open"]), "h": float(row["high"]),
-                 "l": float(row["low"]), "c": float(row["close"])} for row in rows
+                 "l": float(row["low"]), "c": float(row["close"]), "v": int(row["tick_volume"])} for row in rows
         ]
     items = mt5.positions_get()
     orders = mt5.orders_get()

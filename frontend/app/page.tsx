@@ -22,13 +22,16 @@ type CalendarEvent = {t: number; title: string; source: string; currency: string
   timed: boolean; actual: number | null; forecast: number | null; previous: number | null};
 type LiveQuote = {symbol: string; broker_ms: number; received_ms: number; bid: number; ask: number;
   digits: number; point: number; forming: Record<string, Candle | null>};
+type Analysis = {side: string; score: number; reasons: string[]; indicators: Record<string, number | boolean | null>;
+  candle_t?: number; evaluated_at?: number; patterns?: Record<string, string[]>; confirmations?: Record<string, boolean>};
 type State = {
   connected: boolean; engine: string; execution_enabled: boolean; trade_ready: boolean; settings: Settings;
   feed: {status: "live" | "quote_paused" | "reconnecting" | "offline"; last_sync: number | null; recovery: boolean};
   account: {symbol: string; balance: number; equity: number; free_margin: number; bid: number; ask: number;
     tick_time: number; positions: Position[]; pending: number} | null;
   candles: Candle[]; forming_candle: Candle | null; decision: string | null;
-  analysis: {side: string; score: number; reasons: string[]; indicators: Record<string, number | boolean>} | null;
+  analysis: Analysis | null;
+  analysis_preview?: Analysis | null;
   advisory: {decision: string; confidence: number; trend: string; reasoning: string; expires_at: string; risk_assessment: string} | null;
   performance: {today: number; realized: number; realized_profit: number; realized_loss: number; count: number; wins: number; losses: number; average_win: number | null;
     average_loss: number | null; profit_factor: number | null; drawdown_pct: number | null};
@@ -490,6 +493,9 @@ export default function Page() {
   const liveTick = quote && quote.symbol === account?.symbol && Date.now() - quote.received_ms < 5000 ? quote : null;
   const chartTimeframe = String(state?.settings.timeframe || "M15");
   const forming = liveTick?.forming[chartTimeframe] || state?.forming_candle || null;
+  const preview = state?.connected && state.analysis_preview && state.analysis_preview.candle_t === forming?.t &&
+    Date.now() - (state.analysis_preview.evaluated_at || 0) * 1000 < 15_000 ? state.analysis_preview : null;
+  const analysis = preview || state?.analysis;
   const p = state?.performance;
   const floating = account?.positions.reduce((sum, row) => sum + row.net_floating, 0);
   const feedStatus = state?.feed?.status ?? (state?.connected ? "live" : "offline");
@@ -618,14 +624,27 @@ export default function Page() {
               <button className="primary" type="submit" disabled={!canApplyPreset}>Apply preset</button>
             </form>
           </Card>}
-          <Card title="Technical analysis"><strong>{state?.analysis?.side || "WAIT"}</strong>
-            <p className="muted">{state?.analysis ? `Score ${state.analysis.score}/100` : "Waiting for candle history"}</p>
-            {state?.analysis?.reasons.map(reason => <p className="muted" key={reason}>{reason}</p>)}</Card></div>
+          <Card title="Technical analysis"><strong>{analysis?.side || "WAIT"}</strong>
+            <p className="muted">{analysis ? `${preview ? "Live candle preview" : "Last closed candle"} · Score ${analysis.score}/100` : "Waiting for candle history"}</p>
+            {analysis?.evaluated_at && <p className="muted">Last checked {calendarClock.format(analysis.evaluated_at * 1000)} PKT</p>}
+            {preview && state?.analysis && <p className="muted">Trade basis · Last closed {state.analysis.side} · {state.analysis.score}/100</p>}
+            {analysis?.reasons.map(reason => <p className="muted" key={reason}>{reason}</p>)}</Card></div>
         </div>}
         {view === "Overview" && <Card title="Recent activity"><Rows header={["Time","Event","Detail"]}
           rows={(state?.events || []).slice(0,5).map(row => [at(row.t),readable(row.code),row.detail])}/></Card>}
-        {view === "Market" && <Card title="Technical indicators"><Rows header={["Indicator","Value"]}
-          rows={Object.entries(state?.analysis?.indicators || {}).map(([name,val]) => [readable(name), typeof val === "number" ? fmt(val) : String(val)])}/></Card>}
+        {view === "Market" && <>
+          <Card title="Pattern scan">
+            {Object.entries(analysis?.patterns || {}).map(([kind, names]) =>
+              <p key={kind}><strong>{readable(kind)}</strong> · {names.length ? names.join(", ") : "None confirmed"}</p>)}
+            {!analysis?.patterns && <p className="muted">Waiting for candle history.</p>}
+          </Card>
+          <Card title="Technical indicators">
+            <Rows header={["Confirmation","Status"]} rows={Object.entries(analysis?.confirmations || {})
+              .map(([name, confirmed]) => [name, confirmed ? "Confirmed" : "Not confirmed"])}/>
+            <Rows header={["Indicator","Value"]} rows={Object.entries(analysis?.indicators || {})
+              .map(([name,val]) => [readable(name), typeof val === "number" ? fmt(val) : val == null ? "—" : String(val)])}/>
+          </Card>
+        </>}
         {view === "AI signals" && <Card title="Latest OpenAI advisory">{state?.advisory ?
           <><h3>{state.advisory.decision} · {fmt(100 * state.advisory.confidence, 0)}% model confidence</h3>
           <p>{state.advisory.reasoning}</p><p className="muted">{state.advisory.risk_assessment}</p><p className="muted">Expires {state.advisory.expires_at}</p></>

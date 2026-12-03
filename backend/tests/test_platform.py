@@ -14,6 +14,7 @@ from backend.app.models import (
     Settings,
     Snapshot,
 )
+from backend.app.patterns import candle_patterns, neutral_candles
 from backend.app.risk import market_guard, size_order
 from backend.app.security import signature
 from backend.app.store import Store
@@ -53,6 +54,19 @@ def test_indicator_calculations_and_warm_up():
     assert values["rsi"] == pytest.approx(100)
     assert values["atr"] == pytest.approx(2)
     assert analyze({"M15": bars[:100]}, "M15").side == "WAIT"
+
+
+def test_directional_candle_confirmation_and_volume_metrics():
+    base = candles(count=21)
+    falling = [Candle(t=bar.t, o=120 - i, h=121 - i, l=118 - i, c=119 - i, v=100)
+               for i, bar in enumerate(base)]
+    last = falling[-1].model_copy(update={"o": 99, "h": 102, "l": 98.9, "c": 101, "v": 120})
+    prior = falling[-2].model_copy(update={"o": 100.5, "h": 101, "l": 98.9, "c": 99.5})
+    source = [*falling[:-2], prior, last]
+    assert "Bullish Engulfing" in candle_patterns(source, 1, .05)
+    assert "Bearish Engulfing" not in candle_patterns(source, -1, .05)
+    assert neutral_candles(last.model_copy(update={"c": last.o})) == ["Doji"]
+    assert technical(source)["tick_volume_ratio"] == pytest.approx(1.2)
 
 
 @pytest.mark.parametrize("side", ["BUY", "SELL"])
