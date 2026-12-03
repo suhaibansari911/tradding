@@ -1,3 +1,5 @@
+param([switch]$ReloadRelay)
+
 $ErrorActionPreference = 'Stop'
 $goldRoot = Split-Path -Parent $PSScriptRoot
 $goldTerminal = (Get-Item -LiteralPath 'C:/Program Files/MetaTrader 5 EXNESS/terminal64.exe').FullName
@@ -90,10 +92,16 @@ try {
         RedirectStandardOutput = Join-Path $goldRoot 'data/relay.log'
         RedirectStandardError = Join-Path $goldRoot 'data/relay-error.log'
     }
-    $goldRelay = Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-        Where-Object { $_.CommandLine -match 'backend[.]app[.]local_relay' } | Select-Object -First 1
-    if ($goldRelay) {
-        "Existing local MT5 relay PID $($goldRelay.ProcessId)."
+    $goldRelays = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
+        Where-Object { $_.CommandLine -match 'backend[.]app[.]local_relay' })
+    if ($ReloadRelay) {
+        foreach ($goldExisting in $goldRelays) {
+            Stop-Process -Id ([int]$goldExisting.ProcessId) -ErrorAction SilentlyContinue
+        }
+        $goldRelays = @()
+    }
+    if ($goldRelays.Count) {
+        "Existing local MT5 relay PID $($goldRelays[0].ProcessId)."
     } else {
         $goldRelay = Start-Process @goldRelayOptions
         "Local MT5 relay PID $($goldRelay.Id)."
