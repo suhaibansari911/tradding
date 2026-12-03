@@ -9,10 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Positive = Annotated[float, Field(gt=0, lt=1_000_000_000, allow_inf_nan=False)]
 Money = Annotated[float, Field(ge=0, lt=1_000_000_000, allow_inf_nan=False)]
 Timestamp = Annotated[int, Field(ge=1_600_000_000, le=4_102_444_800)]
-Timeframe = Literal["M5", "M15", "H1", "H4"]
+Timeframe = Literal["M1", "M5", "M15", "H1", "H4"]
 Side = Literal["BUY", "SELL"]
 SYMBOLS = {"XAUUSD", "XAUUSDM", "XAUUSDC", "XAUUSDR", "XAUUSDZ"}
-SECONDS = {"M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
+SECONDS = {"M1": 60, "M5": 300, "M15": 900, "H1": 3600, "H4": 14400}
 
 
 class StrictModel(BaseModel):
@@ -103,11 +103,12 @@ class Snapshot(StrictModel):
     positions: Annotated[list[Position], Field(max_length=100)]
     pending: Annotated[int, Field(ge=0, le=100)]
     deals: Annotated[list[Deal], Field(max_length=250)]
-    candles: Annotated[dict[Timeframe, list[Candle]], Field(min_length=1, max_length=4)]
-    forming: Annotated[dict[Timeframe, Candle | None], Field(max_length=4)] = Field(default_factory=dict)
+    candles: Annotated[dict[Timeframe, list[Candle]], Field(min_length=1, max_length=5)]
+    forming: Annotated[dict[Timeframe, Candle | None], Field(max_length=5)] = Field(default_factory=dict)
     ack: Acknowledgement | None = None
     calendar: Calendar | None = None
     history_m15: Annotated[list[Candle], Field(max_length=950)] = Field(default_factory=list)
+    history_m1: Annotated[list[Candle], Field(max_length=950)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def limits(self):
@@ -123,10 +124,11 @@ class Snapshot(StrictModel):
             closed = self.candles.get(timeframe)
             if bar and (bar.t > self.t + 2 or (closed and bar.t <= closed[-1].t)):
                 raise ValueError("Invalid forming candle")
-        if any(bar.t + 900 > self.t + 2 for bar in self.history_m15) or any(
-            a.t >= b.t for a, b in itertools.pairwise(self.history_m15)
-        ):
-            raise ValueError("Historical archive must contain sorted closed M15 bars")
+        for period, history in ((900, self.history_m15), (60, self.history_m1)):
+            if any(bar.t + period > self.t + 2 for bar in history) or any(
+                a.t >= b.t for a, b in itertools.pairwise(history)
+            ):
+                raise ValueError("Historical archive must contain sorted closed bars")
         return self
 
 
@@ -137,7 +139,7 @@ class LiveQuote(StrictModel):
     ask: Positive
     digits: Annotated[int, Field(ge=0, le=8)]
     point: Positive
-    forming: Annotated[dict[Timeframe, Candle | None], Field(max_length=4)]
+    forming: Annotated[dict[Timeframe, Candle | None], Field(max_length=5)]
 
     @model_validator(mode="after")
     def limits(self):
@@ -147,7 +149,7 @@ class LiveQuote(StrictModel):
 
 
 class Settings(StrictModel):
-    timeframe: Timeframe = "M15"
+    timeframe: Timeframe = "M1"
     initial_capital: Positive = 100
     profit_target: Positive = 10
     loss_cap: Positive = 5

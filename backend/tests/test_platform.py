@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from backend.app.backtest import mt5_history_job
 from backend.app.main import app
 from backend.app.models import (
     Acknowledgement,
@@ -45,6 +46,25 @@ def snapshot(now=NOW, **overrides):
 
 def settings(**changes):
     return Settings(require_news=False, **changes)
+
+
+def test_mt5_history_backtest_follows_the_configured_timeframe():
+    broker = snapshot(candles={"M1": candles(60, 220), "M5": candles(300, 220),
+                               "M15": candles(900, 220), "H1": candles(3600, 220)})
+    frames = broker.model_dump(mode="json")
+    archive = [bar.model_dump(mode="json") for bar in candles(60, 400)]
+
+    job = mt5_history_job(frames, archive, settings(timeframe="M1"))
+    assert job.timeframe == "M1"
+    assert set(job.candles) == {"M1", "M5", "M15"}
+    assert len(job.candles["M1"]) == 400
+    assert job.start >= archive[199]["t"] + 60
+
+    m15_archive = [bar.model_dump(mode="json") for bar in candles(900, 400)]
+    higher = mt5_history_job(frames, m15_archive, settings(timeframe="M15"))
+    assert higher.timeframe == "M15" and set(higher.candles) == {"M15", "H1", "H4"}
+
+    assert mt5_history_job(frames, archive[:100], settings(timeframe="M1")) is None
 
 
 def test_indicator_calculations_and_warm_up():
@@ -231,7 +251,7 @@ def test_emergency_latch_and_forming_candle_are_independent(monkeypatch, tmp_pat
     auth = {"Authorization": f"Bearer {TOKEN}"}
     now = int(time())
     bar = Candle(t=now - 10, o=2700, h=2702, l=2699, c=2701)
-    broker = snapshot(now, forming={"M15": bar})
+    broker = snapshot(now, forming={"M1": bar})
     nonce = "local-relay-forming"
     body = broker.model_dump_json().encode()
     headers = {"X-Gold-Time": str(now), "X-Gold-Nonce": nonce,
@@ -379,7 +399,7 @@ def test_reconnect_keeps_last_chart_and_balances(monkeypatch, tmp_path):
     (tmp_path / "mt5-recovery.json").write_text(f'{{"state":"starting","updated":{now}}}', encoding="utf-8")
     prior_bar = Candle(t=old - 15, o=2700, h=2702, l=2699, c=2701)
     with TestClient(app) as client:
-        app.state.store.ingest("cached-native-feed", snapshot(old, forming={"M15": prior_bar}), old, False)
+        app.state.store.ingest("cached-native-feed", snapshot(old, forming={"M1": prior_bar}), old, False)
         response = client.get("/api/dashboard", headers={"Authorization": f"Bearer {TOKEN}"}).json()
         assert response["feed"]["status"] == "reconnecting"
         assert response["feed"]["last_sync"] == old

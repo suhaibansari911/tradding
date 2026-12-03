@@ -53,7 +53,6 @@ function Get-GoldCompiledProgram([string]$Name) {
     return $goldBinary
 }
 $goldBridge = Get-GoldCompiledProgram 'GoldAIBridge'
-$goldNews = Get-GoldCompiledProgram 'GoldAINews'
 $goldCommon = Join-Path $goldMeta 'Common/Files'
 $goldPresets = Join-Path $goldData.FullName 'MQL5/Presets'
 [void](New-Item -ItemType Directory -Path $goldCommon -Force)
@@ -71,11 +70,10 @@ catch [Threading.AbandonedMutexException] { $goldLocked = $true }
 if (-not $goldLocked) { throw 'Another process is starting the terminal.' }
 $goldRunning = $goldProcesses[0]
 try {
-    if (-not $goldRunning.CloseMainWindow() -or -not $goldRunning.WaitForExit(8000)) {
+    if (-not $goldRunning.CloseMainWindow() -or -not $goldRunning.WaitForExit(30000)) {
         throw 'Exness MT5 did not close normally.'
     }
     Copy-Item -LiteralPath $goldBridge -Destination (Join-Path $goldData.FullName 'MQL5/Experts/GoldAIBridge.ex5')
-    Copy-Item -LiteralPath $goldNews -Destination (Join-Path $goldData.FullName 'MQL5/Scripts/GoldAINews.ex5')
     $goldProbe = Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -match 'backend[.]app[.]windows_probe.*--watch' } |
         Sort-Object ProcessId -Descending

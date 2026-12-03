@@ -9,6 +9,9 @@ from .market_context import overlap_guard
 from .models import Settings
 from .risk import demo_test_buy, market_guard
 
+# M15 feeds the 10-second session profile, so it stays small. M1 only feeds operator-run backtests.
+ARCHIVE_BARS = {"M1": 10000, "M15": 2400}
+
 SCHEMA = """
 create table if not exists state (key text primary key, value text not null);
 create table if not exists nonces (nonce text primary key, t integer not null);
@@ -188,8 +191,9 @@ class Store:
             prior = self.value(db, "snapshot")
             if prior and snapshot.t < prior["t"]:
                 return None, False
-            self.put(db, "snapshot", snapshot.model_dump(mode="json", exclude={"history_m15"}))
-            self._archive_m15(db, snapshot)
+            self.put(db, "snapshot", snapshot.model_dump(mode="json", exclude={"history_m15", "history_m1"}))
+            self._archive(db, snapshot, "M15", snapshot.history_m15)
+            self._archive(db, snapshot, "M1", snapshot.history_m1)
             self.put(db, "heartbeat", now)
             self.put(db, "equity_peak", max(snapshot.equity, self.value(db, "equity_peak", 0)))
             if snapshot.ack:
@@ -271,18 +275,19 @@ class Store:
                        (row["payload"], now, row["id"]))
             return row, True
 
-    def _archive_m15(self, db, snapshot):
-        recent = snapshot.candles.get("M15", [])
-        if not recent and not snapshot.history_m15:
+    def _archive(self, db, snapshot, timeframe, history):
+        recent = snapshot.candles.get(timeframe, [])
+        if not recent and not history:
             return
-        archive = self.value(db, "m15_archive", [])
-        if archive and not snapshot.history_m15 and recent[-1].t <= archive[-1]["t"]:
+        key = f"{timeframe.lower()}_archive"
+        archive = self.value(db, key, [])
+        if archive and not history and recent[-1].t <= archive[-1]["t"]:
             return
         merged = {bar["t"]: bar for bar in archive}
-        for bars in (snapshot.history_m15, recent):
+        for bars in (history, recent):
             for bar in bars:
                 merged[bar.t] = bar.model_dump()
-        self.put(db, "m15_archive", [merged[t] for t in sorted(merged)[-2400:]])
+        self.put(db, key, [merged[t] for t in sorted(merged)[-ARCHIVE_BARS[timeframe]:]])
 
     def audit(self):
         with closing(self.connect()) as db:

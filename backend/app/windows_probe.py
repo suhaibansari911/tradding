@@ -31,7 +31,7 @@ def read_snapshot():
     if margin is None or margin <= 0:
         raise RuntimeError("The broker did not return a margin estimate.")
     candles = {}
-    for period in ("M5", "M15", "H1", "H4"):
+    for period in ("M1", "M5", "M15", "H1", "H4"):
         rows = mt5.copy_rates_from_pos(symbol.name, getattr(mt5, f"TIMEFRAME_{period}"), 1, 220)
         candles[period] = [] if rows is None else [
             {"t": int(row["time"]), "o": float(row["open"]), "h": float(row["high"]),

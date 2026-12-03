@@ -470,13 +470,18 @@ def run_backtest(store, job):
     return simulate(job)
 
 
+def mt5_archive(store, settings):
+    return store.read(f"{settings.timeframe.lower()}_archive", [])
+
+
 @app.get("/api/backtest/history", dependencies=api_auth)
 def backtest_history(request: Request):
     store = request.app.state.store
-    archive = store.read("m15_archive", [])
-    job = mt5_history_job(store.read("snapshot"), archive, store.settings())
+    settings = store.settings()
+    archive = mt5_archive(store, settings)
+    job = mt5_history_job(store.read("snapshot"), archive, settings)
     result = store.read("last_mt5_backtest")
-    return {"timeframe": "M15", "bars": len(archive), "start": job.start if job else None,
+    return {"timeframe": settings.timeframe, "bars": len(archive), "start": job.start if job else None,
             "end": job.end if job else None, "ready": job is not None,
             "current": bool(job and result and result.get("history_key") == mt5_history_key(job)), "result": result}
 
@@ -484,15 +489,18 @@ def backtest_history(request: Request):
 def mt5_history_key(job):
     bar_count = len(job.candles[job.timeframe])
     volume_count = sum(bar.v is not None for bar in job.candles[job.timeframe])
-    return [STRATEGY_REVISION, job.start, job.end, job.initial, job.risk_pct, bar_count, volume_count]
+    return [STRATEGY_REVISION, job.timeframe, job.start, job.end, job.initial, job.risk_pct,
+            bar_count, volume_count]
 
 
 @app.post("/api/backtest/history", dependencies=api_auth)
 def run_backtest_history(request: Request):
     store = request.app.state.store
-    job = mt5_history_job(store.read("snapshot"), store.read("m15_archive", []), store.settings())
+    settings = store.settings()
+    job = mt5_history_job(store.read("snapshot"), mt5_archive(store, settings), settings)
     if not job:
-        raise HTTPException(409, "MT5 needs more closed M15 candles and higher-timeframe history for a backtest")
+        raise HTTPException(409, f"MT5 needs more closed {settings.timeframe} candles and "
+                                 "higher-timeframe history for a backtest")
     key = mt5_history_key(job)
     previous = store.read("last_mt5_backtest")
     if previous and previous.get("history_key") == key:

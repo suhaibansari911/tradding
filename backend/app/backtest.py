@@ -14,9 +14,11 @@ from .models import (
 )
 from .strategy import analyze
 
+HIGHER = {"M1": ("M5", "M15"), "M5": ("M15", "H1"), "M15": ("H1", "H4"), "H1": ("H4",), "H4": ()}
+
 
 class BacktestRequest(StrictModel):
-    candles: Annotated[dict[Timeframe, list[Candle]], Field(min_length=1, max_length=4)]
+    candles: Annotated[dict[Timeframe, list[Candle]], Field(min_length=1, max_length=5)]
     start: Timestamp
     end: Timestamp
     initial: Positive = 100
@@ -31,32 +33,32 @@ class BacktestRequest(StrictModel):
         if self.start >= self.end:
             raise ValueError("Start must precede end")
         for rows in self.candles.values():
-            if len(rows) > 5000 or any(a.t >= b.t for a, b in itertools.pairwise(rows)):
-                raise ValueError("Use at most 5000 time-ordered, unique bars per timeframe")
+            if len(rows) > 10000 or any(a.t >= b.t for a, b in itertools.pairwise(rows)):
+                raise ValueError("Use at most 10000 time-ordered, unique bars per timeframe")
         if len(self.candles.get(self.timeframe, [])) < 250:
             raise ValueError("At least 250 bars are required for the test timeframe")
-        higher = {"M5": ("M15", "H1"), "M15": ("H1", "H4"), "H1": ("H4",), "H4": ()}
-        if higher[self.timeframe] and not any(len(self.candles.get(tf, [])) >= 200 for tf in higher[self.timeframe]):
+        if HIGHER[self.timeframe] and not any(len(self.candles.get(tf, [])) >= 200 for tf in HIGHER[self.timeframe]):
             raise ValueError("Supply at least 200 higher-timeframe bars")
         return self
 
 
 def mt5_history_job(snapshot, archive, settings):
-    """Build a simulation from archived closed M15 candles and signed MT5 higher-timeframe bars."""
+    """Build a simulation from the archived closed candles of the configured timeframe."""
     if not snapshot:
         return None
+    timeframe = settings.timeframe
     frames = snapshot["candles"]
-    data = {tf: frames.get(tf, []) for tf in ("H1", "H4")}
-    data["M15"] = archive
+    data = {tf: frames.get(tf, []) for tf in HIGHER[timeframe]}
+    data[timeframe] = archive
     confirmations = [rows[199]["t"] + SECONDS[tf] for tf, rows in data.items()
-                     if tf != "M15" and len(rows) >= 200]
+                     if tf != timeframe and len(rows) >= 200]
     if len(archive) < 250 or not confirmations:
         return None
-    start = max(archive[199]["t"] + SECONDS["M15"], min(confirmations))
+    start = max(archive[199]["t"] + SECONDS[timeframe], min(confirmations))
     if sum(bar["t"] >= start for bar in archive) < 10:
         return None
-    return BacktestRequest(candles=data, start=start, end=archive[-1]["t"], initial=settings.initial_capital,
-                           risk_pct=settings.risk_percent)
+    return BacktestRequest(candles=data, start=start, end=archive[-1]["t"], timeframe=timeframe,
+                           initial=settings.initial_capital, risk_pct=settings.risk_percent)
 
 
 def simulate(job):

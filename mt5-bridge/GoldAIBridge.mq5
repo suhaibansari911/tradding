@@ -21,6 +21,11 @@ string pendingNonce = "";
 ulong lastLocalPulse = 0;
 datetime lastArchive = 0;
 datetime archiveOffered = 0;
+int archiveTurn = 0;
+const int CalendarFullRefreshSeconds = 60;
+const int CalendarRetrySeconds = 5;
+string calendarCache = "";
+ulong calendarNextBuild = 0;
 ulong lastQuotePulse = 0;
 long previousQuoteTime = 0;
 double previousBid = 0;
@@ -197,16 +202,84 @@ string CurrentBar(const ENUM_TIMEFRAMES tf, const long serverShift, const dateti
                        Number(bars[0].low, _Digits), Number(bars[0].close, _Digits), bars[0].tick_volume);
 }
 
-string LocalCalendar()
+string CalendarText(const string inputText)
 {
-   int file = FileOpen("GoldAI-local.calendar", FILE_READ | FILE_BIN | FILE_COMMON | FILE_SHARE_READ);
-   if(file == INVALID_HANDLE)
+   string text = StringSubstr(inputText, 0, 180);
+   StringReplace(text, "\\", "\\\\");
+   StringReplace(text, "\"", "\\\"");
+   StringReplace(text, "\r", " ");
+   StringReplace(text, "\n", " ");
+   StringReplace(text, "\t", " ");
+   return "\"" + text + "\"";
+}
+
+string CalendarMetric(const double value, const bool available)
+{
+   return available && MathIsValidNumber(value) ? DoubleToString(value, 6) : "null";
+}
+
+string CalendarSnapshot(const datetime now)
+{
+   datetime server = TimeTradeServer();
+   if(server <= 0 || !TerminalInfoInteger(TERMINAL_CONNECTED))
       return "";
-   ulong size = FileSize(file);
-   uchar bytes[];
-   bool read = size > 0 && size <= 32000 && FileReadArray(file, bytes, 0, (int)size) == (uint)size;
-   FileClose(file);
-   return read ? CharArrayToString(bytes, 0, WHOLE_ARRAY, CP_UTF8) : "";
+   long shift = (long)MathRound((double)(server - now) / 900.0) * 900;
+   datetime horizon = server + 48 * 3600;
+   MqlCalendarValue values[];
+   ResetLastError();
+   int count = CalendarValueHistory(values, server - 12 * 3600, horizon);
+   if(count < 0 || GetLastError() != 0)
+      return "";
+   string result = "[";
+   int included = 0;
+   for(int i = 0; i < count && !IsStopped(); ++i)
+   {
+      MqlCalendarEvent event;
+      MqlCalendarCountry country;
+      if(!CalendarEventById(values[i].event_id, event) ||
+         (event.importance != CALENDAR_IMPORTANCE_HIGH && event.importance != CALENDAR_IMPORTANCE_MODERATE) ||
+         !CalendarCountryById(event.country_id, country))
+         continue;
+      string currency = country.currency;
+      if(StringFind("|USD|GBP|EUR|JPY|AUD|NZD|CAD|CHF|CNY|", "|" + currency + "|") < 0)
+         continue;
+      if(included > 0)
+         result += ",";
+      long stamp = (long)values[i].time - shift;
+      result += StringFormat("{\"t\":%I64d,\"title\":%s,\"source\":\"MT5 Economic Calendar\","
+                             "\"currency\":\"%s\",\"importance\":\"%s\",\"timed\":%s,"
+                             "\"actual\":%s,\"forecast\":%s,\"previous\":%s}",
+                             stamp, CalendarText(event.name), currency,
+                             event.importance == CALENDAR_IMPORTANCE_HIGH ? "high" : "medium",
+                             event.time_mode == CALENDAR_TIMEMODE_DATETIME ? "true" : "false",
+                             CalendarMetric(values[i].GetActualValue(), stamp <= (long)now && values[i].HasActualValue()),
+                             CalendarMetric(values[i].GetForecastValue(), values[i].HasForecastValue()),
+                             CalendarMetric(values[i].GetPreviousValue(), values[i].HasPreviousValue()));
+      included++;
+      if(included > 160 || StringLen(result) > 25000)
+         return "";
+   }
+   if(IsStopped())
+      return "";
+   return StringFormat("{\"source\":\"MT5 Economic Calendar\",\"observed_at\":%I64d,\"valid_until\":%I64d,"
+                       "\"coverage_until\":%I64d,\"events\":%s]}",
+                       (long)now, (long)now + 240, (long)horizon - shift, result);
+}
+
+// Rebuilt on a timer, not per poll: the snapshot is sent every few seconds but stays valid for 240.
+string LocalCalendar(const datetime now)
+{
+   if(calendarCache != "" && GetTickCount64() < calendarNextBuild)
+      return calendarCache;
+   string fresh = CalendarSnapshot(now);
+   if(fresh != "")
+   {
+      calendarCache = fresh;
+      calendarNextBuild = GetTickCount64() + (ulong)CalendarFullRefreshSeconds * 1000;
+   }
+   else
+      calendarNextBuild = GetTickCount64() + (ulong)CalendarRetrySeconds * 1000;
+   return calendarCache;
 }
 
 string Positions(const long serverShift)
@@ -365,24 +438,27 @@ string Snapshot(const datetime now)
                         Number(SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point),
                         Number(MathMax(buyMargin, sellMargin) / minVolume));
    data += "\"positions\":" + Positions(shift) + ",\"deals\":" + Deals(server, shift);
-   data += ",\"candles\":{\"M5\":" + Bars(PERIOD_M5, shift) + ",\"M15\":" + Bars(PERIOD_M15, shift);
+   data += ",\"candles\":{\"M1\":" + Bars(PERIOD_M1, shift) + ",\"M5\":" + Bars(PERIOD_M5, shift) + ",\"M15\":" + Bars(PERIOD_M15, shift);
    data += ",\"H1\":" + Bars(PERIOD_H1, shift) + ",\"H4\":" + Bars(PERIOD_H4, shift) + "}";
-   data += ",\"forming\":{\"M5\":" + CurrentBar(PERIOD_M5, shift, now) +
+   data += ",\"forming\":{\"M1\":" + CurrentBar(PERIOD_M1, shift, now) +
+           ",\"M5\":" + CurrentBar(PERIOD_M5, shift, now) +
            ",\"M15\":" + CurrentBar(PERIOD_M15, shift, now) +
            ",\"H1\":" + CurrentBar(PERIOD_H1, shift, now) +
            ",\"H4\":" + CurrentBar(PERIOD_H4, shift, now) + "}";
    archiveOffered = 0;
    if(LocalFileTransport)
    {
-      string calendar = LocalCalendar();
+      string calendar = LocalCalendar(now);
       if(StringLen(calendar) > 0)
          data += ",\"calendar\":" + calendar;
-      if(now - lastArchive >= 120 && StringLen(data) < 95000)
+      if(now - lastArchive >= 120 && StringLen(data) < 105000)
       {
-         string archive = Bars(PERIOD_M15, shift, 820);
-         if(StringLen(archive) > 2 && StringLen(data) + StringLen(archive) < 145000)
+         // One archive per cycle keeps the payload inside the relay limit.
+         bool sendM1 = (archiveTurn == 0);
+         string archive = Bars(sendM1 ? PERIOD_M1 : PERIOD_M15, shift, 600);
+         if(StringLen(archive) > 2 && StringLen(data) + StringLen(archive) < 150000)
          {
-            data += ",\"history_m15\":" + archive;
+            data += sendM1 ? ",\"history_m1\":" + archive : ",\"history_m15\":" + archive;
             archiveOffered = now;
          }
       }
@@ -550,7 +626,7 @@ void OnTick()
                               "\"digits\":%d,\"point\":%s,\"forming\":{",
                               _Symbol, tick.time_msc, Number(tick.bid, _Digits), Number(tick.ask, _Digits),
                               _Digits, Number(_Point));
-   body += "\"M5\":" + CurrentBar(PERIOD_M5, shift, now) + ",\"M15\":" + CurrentBar(PERIOD_M15, shift, now) +
+   body += "\"M1\":" + CurrentBar(PERIOD_M1, shift, now) + ",\"M5\":" + CurrentBar(PERIOD_M5, shift, now) + ",\"M15\":" + CurrentBar(PERIOD_M15, shift, now) +
            ",\"H1\":" + CurrentBar(PERIOD_H1, shift, now) + ",\"H4\":" + CurrentBar(PERIOD_H4, shift, now) + "}}";
    string signed = Sign("GOLD1\nquote\n" + stamp + "\n" + nonce + "\n" + body);
    if(signed != "" && PublishLocal(stamp + "\n" + nonce + "\n" + signed + "\n" + body, LocalQuote))
@@ -591,7 +667,10 @@ void OnTimer()
       {
          pendingNonce = nonce;
          if(archiveOffered != 0)
+         {
             lastArchive = archiveOffered;
+            archiveTurn = 1 - archiveTurn;
+         }
       }
       return;
    }

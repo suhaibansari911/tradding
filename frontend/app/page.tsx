@@ -58,6 +58,8 @@ const calendarClock = new Intl.DateTimeFormat("en-GB", {
 });
 const calendarDay = new Intl.DateTimeFormat("en-GB", {timeZone: "Asia/Karachi", dateStyle: "medium"});
 const readable = (value: string) => value.replaceAll("_", " ");
+const PERIOD_SECONDS: Record<string, number> = {M1: 60, M5: 300, M15: 900, H1: 3600, H4: 14400};
+const countdown = (seconds: number) => `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 
 class EngineError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -158,6 +160,11 @@ export default function Page() {
   const [working, setWorking] = useState(false);
   const [closeRequest, setCloseRequest] = useState<{ticket: string; id: string} | null>(null);
   const {connected: desktopConnected, approved: desktopApproved, connect, disconnect, finish, request, status: desktopStatus} = useDesktopPairing();
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const ticker = setInterval(() => setClock(Date.now()), 1000);
+    return () => clearInterval(ticker);
+  }, []);
   const engine = useCallback(<T,>(path: string, key: string, init?: RequestInit) =>
     fetchEngine<T>(path, key, init, desktopConnected ? request : undefined), [desktopConnected, request]);
 
@@ -492,8 +499,10 @@ export default function Page() {
 
   const account = state?.account;
   const liveTick = quote && quote.symbol === account?.symbol && Date.now() - quote.received_ms < 5000 ? quote : null;
-  const chartTimeframe = String(state?.settings.timeframe || "M15");
+  const chartTimeframe = String(state?.settings.timeframe || "M1");
+  const period = PERIOD_SECONDS[chartTimeframe] ?? 60;
   const forming = liveTick?.forming[chartTimeframe] || state?.forming_candle || null;
+  const closesIn = forming ? Math.max(0, forming.t + period - Math.floor(clock / 1000)) : null;
   const preview = state?.connected && state.analysis_preview && state.analysis_preview.candle_t === forming?.t &&
     Date.now() - (state.analysis_preview.evaluated_at || 0) * 1000 < 15_000 ? state.analysis_preview : null;
   const analysis = preview || state?.analysis;
@@ -547,7 +556,7 @@ export default function Page() {
         <label key={key}>{settingLabels[key] ?? readable(key)}{typeof value === "boolean" ?
           <input type="checkbox" checked={value} onChange={e => setSettings({...settings, [key]: e.target.checked})} /> :
           key === "timeframe" ? <select value={value} onChange={e => setSettings({...settings, [key]: e.target.value})}>
-            {["M5","M15","H1","H4"].map(tf => <option key={tf}>{tf}</option>)}</select> :
+            {["M1","M5","M15","H1","H4"].map(tf => <option key={tf}>{tf}</option>)}</select> :
           <input type="number" value={value} step="any" required
             onChange={e => setSettings({...settings, [key]: Number(e.target.value)})}/>}</label>)}
       <button className="primary" type="submit" disabled={working || state?.engine === "running"}>Save settings</button>
@@ -585,8 +594,9 @@ export default function Page() {
           <Metric label="Drawdown" value={p?.drawdown_pct == null ? "—" : fmt(p.drawdown_pct) + "%"}/>
         </div>}
         {(view === "Overview" || view === "Market") && <div className="market">
-          <Card title={`${account?.symbol || "XAU/USD"} · ${state?.settings.timeframe || "M15"}`}>
-            <p className="muted">{feedStatus === "live" ? state?.forming_candle ? "Live MT5 candle" : "Closed MT5 candles" : "Last MT5 candles received"}</p>
+          <Card title={`${account?.symbol || "XAU/USD"} · ${chartTimeframe}`}>
+            <p className="muted">{feedStatus === "live" ? state?.forming_candle ? "Live MT5 candle" : "Closed MT5 candles" : "Last MT5 candles received"}
+              {closesIn != null && <> · Closes in {countdown(closesIn)}</>}</p>
             <MarketChart candles={state?.candles || []} forming={forming}
               positions={account?.positions || []} deals={state?.deals || []} light={light}
               timeframe={chartTimeframe}/>
@@ -603,6 +613,7 @@ export default function Page() {
             <strong className="price">{liveTick ? fmt(liveTick.bid, liveTick.digits) : price(account?.bid ?? 0)}</strong>
             <p className="muted">Bid · Ask {liveTick ? fmt(liveTick.ask, liveTick.digits) : price(account?.ask ?? 0)}</p>
             <p className="muted">{liveTick ? `${new Date(liveTick.broker_ms).toISOString().slice(11, 23)} UTC · ${Math.round((liveTick.ask - liveTick.bid) / liveTick.point)} points spread` : at(account?.tick_time)}</p>
+            {closesIn != null && <p className="muted">{chartTimeframe} candle closes in {countdown(closesIn)}</p>}
           </Card>
           <Card title="Engine status"><p className="state">{state?.engine || "Waiting for backend"}</p>
             <p className="muted">{state?.engine === "emergency" ?

@@ -92,7 +92,7 @@ def indicator_checks(bars, values, bull, breakout):
 def analyze(candles, timeframe):
     bars = candles.get(timeframe, [])
     larger = next((candles.get(tf, []) for tf in
-                   {"M5": ["M15", "H1"], "M15": ["H1", "H4"], "H1": ["H4"], "H4": []}[timeframe]
+                   {"M1": ["M5", "M15"], "M5": ["M15", "H1"], "M15": ["H1", "H4"], "H1": ["H4"], "H4": []}[timeframe]
                    if len(candles.get(tf, [])) >= 200), [])
     if len(bars) < 200 or (timeframe != "H4" and not larger):
         return Analysis("WAIT", 0, ["Waiting for 200 closed candles and higher-timeframe context"], {})
